@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>프로젝트 포트폴리오 에디터</title>
+  <meta name="description" content="질문에 답하면 포트폴리오 파일(README.md, docs)을 만들어 내 GitHub 저장소에 올려 줍니다.">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="top-title">
+      <strong>프로젝트 포트폴리오 에디터</strong>
+      <span class="top-note">쓴 내용은 이 브라우저에 저장됩니다. 「GitHub 에 저장」을 누를 때만 내 저장소로 올라갑니다.</span>
+    </div>
+    <div class="top-actions">
+      <div class="seg" role="group" aria-label="프로젝트 종류">
+        <button type="button" data-type="software">소프트웨어</button>
+        <button type="button" data-type="hardware">하드웨어</button>
+      </div>
+      <label class="btn">불러오기<input type="file" id="load-input" accept=".zip,.json,application/zip,application/json" hidden></label>
+      <button type="button" class="btn danger" id="reset-btn">새로 시작</button>
+      <button type="button" class="btn primary" id="zip-btn">ZIP 내려받기</button>
+      <div class="cloud" id="cloud"></div>
+    </div>
+  </header>
+
+  <div class="layout">
+    <nav class="nav" id="nav" aria-label="작성 단계"></nav>
+    <main class="form" id="form"></main>
+    <aside class="preview">
+      <div class="preview-bar">
+        <div class="tabs" id="file-tabs" role="tablist" aria-label="미리보기 파일"></div>
+        <button type="button" class="btn small" id="raw-btn" aria-pressed="false">원본 글자 보기</button>
+      </div>
+      <div class="preview-body markdown" id="preview" role="tabpanel"></div>
+    </aside>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="js/schema.js"></script>
+  <script src="js/generate.js"></script>
+  <script src="js/markdown.js"></script>
+  <script src="js/zip.js"></script>
+  <script src="js/github.js"></script>
+  <script src="js/sync.js"></script>
+  <script src="js/auth.js"></script>
+  <script src="js/cloud.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

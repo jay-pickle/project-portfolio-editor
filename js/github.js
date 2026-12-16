@@ -1,0 +1,160 @@
+// GitHub API 를 부르는 얇은 층입니다. 브라우저와 node 양쪽에서 쓸 수 있습니다.
+// create({ token, fetch }) 로 만들고, fetch 를 바꿔 넣어 시험합니다.
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.GitHubApi = api;
+})(typeof self !== 'undefined' ? self : this, function () {
+  const API = 'https://api.github.com';
+
+  class GitHubError extends Error {
+    constructor(status, message, data) {
+      super(message);
+      this.name = 'GitHubError';
+      this.status = status; // 0 은 연결 실패
+      this.data = data || null;
+    }
+  }
+
+  function base64(bytes) {
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+
+  // 한 번에 n 개씩만 동시에 실행합니다.
+  async function pool(list, n, fn) {
+    const out = new Array(list.length);
+    let next = 0;
+    const worker = async () => {
+      while (next < list.length) {
+        const i = next++;
+        out[i] = await fn(list[i], i);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(n, list.length) }, worker));
+    return out;
+  }
+
+  function create(opts) {
+    const token = opts.token;
+    const doFetch = opts.fetch || ((...a) => fetch(...a));
+
+    async function call(method, path, body, raw) {
+      let res;
+      try {
+        res = await doFetch(API + path, {
+          method,
+          // GitHub 은 응답을 60초 동안 캐시해도 된다고 알려 줍니다. 그대로 두면 방금 올린 커밋이 보이지 않습니다.
+          cache: 'no-store',
+          headers: Object.assign(
+            {
+              Accept: raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json',
+              Authorization: 'Bearer ' + token,
+              'X-GitHub-Api-Version': '2022-11-28',
+            },
+            body ? { 'Content-Type': 'application/json' } : {}
+          ),
+          body: body ? JSON.stringify(body) : undefined,
+        });
+      } catch (e) {
+        throw new GitHubError(0, 'GitHub 에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.');
+      }
+      if (!res.ok) {
+        let data = null;
+        try {
+          data = await res.json();
+        } catch (e) {
+          /* 본문이 없는 오류 */
+        }
+        throw new GitHubError(res.status, (data && data.message) || 'GitHub 요청이 실패했습니다 (' + res.status + ')', data);
+      }
+      if (raw) return new Uint8Array(await res.arrayBuffer());
+      return res.status === 204 ? null : res.json();
+    }
+
+    // 여러 쪽으로 나뉜 목록을 끝까지 읽습니다.
+    async function pages(path, key) {
+      const out = [];
+      for (let page = 1; page <= 10; page++) {
+        const data = await call('GET', path + (path.includes('?') ? '&' : '?') + 'per_page=100&page=' + page);
+        const list = key ? data[key] : data;
+        out.push(...list);
+        if (list.length < 100) break;
+      }
+      return out;
+    }
+
+    const slim = (r) => ({
+      full: r.full_name,
+      private: !!r.private,
+      branch: r.default_branch,
+      canPush: !r.permissions || !!r.permissions.push,
+      pushedAt: r.pushed_at || '',
+    });
+
+    return {
+      user: () => call('GET', '/user'),
+
+      // 앱이 설치된 저장소 목록. 직접 발급한 토큰(개발용)에는 설치가 없으므로 내 저장소 목록으로 대신합니다.
+      async repos() {
+        let installs;
+        try {
+          installs = await pages('/user/installations', 'installations');
+        } catch (e) {
+          if (![403, 404].includes(e.status)) throw e;
+          const mine = await pages('/user/repos?affiliation=owner&sort=pushed');
+          return { viaApp: false, repos: mine.map(slim) };
+        }
+        const lists = await pool(installs, 3, (i) => pages('/user/installations/' + i.id + '/repositories', 'repositories'));
+        const repos = lists.flat().map(slim);
+        repos.sort((a, b) => (a.pushedAt < b.pushedAt ? 1 : -1));
+        return { viaApp: true, repos };
+      },
+
+      repo: async (full) => slim(await call('GET', '/repos/' + full)),
+
+      // 브랜치의 지금 상태: { head, treeSha, tree: { 경로: blob sha } }. 빈 저장소면 { empty: true }.
+      async snapshot(full, branch) {
+        let commit;
+        try {
+          commit = await call('GET', '/repos/' + full + '/commits/' + encodeURIComponent(branch));
+        } catch (e) {
+          if (e.status === 409 || (e.status === 404 && /empty/i.test(e.message))) return { empty: true, head: null, treeSha: null, tree: {} };
+          throw e;
+        }
+        const data = await call('GET', '/repos/' + full + '/git/trees/' + commit.commit.tree.sha + '?recursive=1');
+        const tree = {};
+        for (const t of data.tree) if (t.type === 'blob') tree[t.path] = t.sha;
+        return { empty: false, head: commit.sha, treeSha: commit.commit.tree.sha, tree, truncated: !!data.truncated };
+      },
+
+      blob: (full, sha) => call('GET', '/repos/' + full + '/git/blobs/' + sha, null, true),
+
+      // 빈 저장소에는 커밋을 쌓을 바탕이 없어, 파일 하나로 첫 커밋을 만듭니다.
+      bootstrap: (full, message) => call('PUT', '/repos/' + full + '/contents/README.md', { message, content: base64(new TextEncoder().encode('# Project\n')) }),
+
+      // changes: [{ path, bytes } | { path, sha } | { path, delete: true }] 를 커밋 하나로 올립니다.
+      async commit(full, { branch, parent, baseTree, changes, message, onProgress }) {
+        const uploads = changes.filter((c) => c.bytes);
+        let done = 0;
+        const shas = await pool(uploads, 4, async (c) => {
+          const b = await call('POST', '/repos/' + full + '/git/blobs', { content: base64(c.bytes), encoding: 'base64' });
+          if (onProgress) onProgress(++done, uploads.length);
+          return b.sha;
+        });
+        const uploaded = new Map(uploads.map((c, i) => [c.path, shas[i]]));
+        const tree = await call('POST', '/repos/' + full + '/git/trees', {
+          base_tree: baseTree,
+          tree: changes.map((c) => ({ path: c.path, mode: '100644', type: 'blob', sha: c.delete ? null : uploaded.get(c.path) || c.sha })),
+        });
+        const commit = await call('POST', '/repos/' + full + '/git/commits', { message, tree: tree.sha, parents: [parent] });
+        // force 를 쓰지 않습니다. 그 사이 다른 커밋이 올라왔으면 422 로 실패합니다.
+        await call('PATCH', '/repos/' + full + '/git/refs/heads/' + branch, { sha: commit.sha, force: false });
+        return { head: commit.sha, treeSha: tree.sha };
+      },
+    };
+  }
+
+  return { create, GitHubError, base64 };
+});

@@ -1,0 +1,174 @@
+// 에디터의 내용과 GitHub 저장소를 맞춥니다: 불러오기(load), 저장 준비(prepare), 커밋(commit).
+// 화면을 모르는 코드입니다. 브라우저와 node 양쪽에서 쓸 수 있습니다.
+(function (root, factory) {
+  const node = typeof module === 'object' && module.exports;
+  const api = factory(node ? require('./generate.js') : root.PortfolioGen);
+  if (node) module.exports = api;
+  else root.PortfolioSync = api;
+})(typeof self !== 'undefined' ? self : this, function (Gen) {
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+
+  // 에디터가 다루는 영역. 이 밖의 파일(코드, 설정)은 읽지도 고치지도 않습니다.
+  const AREA = /^(README\.md|portfolio\.json|cad\/README\.md|docs\/|hardware\/)/;
+  const inArea = (tree) => Object.fromEntries(Object.entries(tree).filter(([p]) => AREA.test(p)));
+
+  // 템플릿 저장소에 들어 있는 자리 표시 파일의 blob 해시(템플릿의 모든 커밋에서 모음).
+  // 저장소의 파일이 이 해시와 같으면 학생이 손대지 않은 것이므로 지워도 됩니다.
+  const TEMPLATE_FILES = {
+    'cad/README.md': ['32a34868ce183e361d3ebbd745194a3e96c00c76'],
+    'docs/devlog.md': ['6957d47b7a2680f1c973fb6cd28a2450c3e09f21', '89471d203e8a4d53d38ec2599f7fb6074711c48f'],
+    'docs/images/README.md': ['403b692abd65f3747b0ffb03ecd8887af29ae9b0', '926c6c88d9915c1f804e17987ea56c3b63573100', 'd86c57bee20c910b039b00729e725fa8fad3ae0a'],
+    'docs/images/architecture.png': ['a5a25d990ace329006fe4095f889261e2f852f51'],
+    'docs/images/build-1.png': ['ae46a64b4e8f465946bf2b727dfd09d478ee0789'],
+    'docs/images/build-2.png': ['6dc9f721d054e22e4a277621dc3b4481c290036e'],
+    'docs/images/build-3.png': ['ab68ff1fd4b859a4f9eecb7604ccecc72de66763'],
+    'docs/images/demo.png': ['6ed335b65d605f68f9ae6439cc70ae17c7350881', '8eb454488125e68c0fafe480c7bb8b7318ee50e0'],
+    'docs/images/feature-1.png': ['3de2acbd4c3a2c3051668aecfd0f7948c8353c6e', 'ea9b58fe63ca57571186339bfa6a14163a56ef7e'],
+    'docs/images/feature-2.png': ['301a40030ee0664f9985d7bb6aa426aff141ea76', 'f0e5143c96328bfb16e8cac380526841218eb984'],
+    'docs/images/system.png': ['f692e87aba3c1660f2425a9906f5d6a66f2f7db4'],
+    'docs/test-log.md': ['237a05760b7d1addc6c518b6f050281256f6c5f2'],
+    'docs/troubleshooting.md': ['54602f6645497ce5d14fa369b10f0470c1e571e4', 'c9f495ff4e21db43900de71e1e9fa5492f89f21c'],
+    'hardware/BOM.md': ['a56545f29dda6d0e34bf15b1b53cd591898229a6', 'e53658e322593c08e8046db7db14c5438940dd95', 'f6256990fdb4b9678a07f0e85efdeefe832c837f'],
+    'hardware/circuit.png': ['b3611e66e17a00e9619e64806955869181dbb6f8', 'd934cbd6dfaa56e6dd6c621c392a60ff90b05d27'],
+    'hardware/wiring.md': ['2088b07c4480a1e0a6861b4e19877cb27b6beb26'],
+  };
+
+  class ConflictError extends Error {
+    constructor(paths) {
+      super('저장소가 그 사이에 바뀌었습니다.');
+      this.name = 'ConflictError';
+      this.paths = paths || [];
+    }
+  }
+
+  // git 이 파일에 붙이는 해시. 저장소의 파일과 같은 내용인지 올리지 않고 알 수 있습니다.
+  async function gitSha(bytes) {
+    const head = enc.encode('blob ' + bytes.length + '\0');
+    const all = new Uint8Array(head.length + bytes.length);
+    all.set(head);
+    all.set(bytes, head.length);
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-1', all));
+    return Array.from(hash, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  // state → 저장소에 놓일 파일 전부. getImage(id) 는 그림의 Uint8Array(없으면 null)를 돌려줍니다.
+  async function buildFiles(state, getImage) {
+    const out = Gen.generate(state);
+    const files = {};
+    for (const [path, text] of Object.entries(out.files)) files[path] = enc.encode(text);
+    const missing = [];
+    for (const im of out.images) {
+      const bytes = await getImage(im.id);
+      if (bytes) files[im.path] = bytes;
+      else missing.push(im.path);
+    }
+    // managed: 에디터가 만든 파일 목록. 다음 저장 때, 여기 있었는데 더는 만들지 않는 파일만 지웁니다.
+    const managed = [...Object.keys(files), 'portfolio.json'].sort();
+    files['portfolio.json'] = enc.encode(JSON.stringify(Object.assign({}, state, { managed }), null, 2) + '\n');
+    const shas = {};
+    for (const [path, bytes] of Object.entries(files)) shas[path] = await gitSha(bytes);
+    return { files, shas, managed, missing };
+  }
+
+  // 무엇을 올리고 무엇을 지울지 정합니다. 순수 함수입니다.
+  // remote: 저장소의 { 경로: sha }, prevManaged: 지난번에 에디터가 만든 경로, extraDeletes: 함께 지울 경로
+  function planChanges({ files, shas, remote, prevManaged, extraDeletes }) {
+    const have = new Map(Object.entries(remote).map(([p, s]) => [s, p]));
+    const changes = [];
+    const added = [];
+    const changed = [];
+    for (const path of Object.keys(files).sort()) {
+      if (remote[path] === shas[path]) continue;
+      (remote[path] ? changed : added).push(path);
+      // 같은 내용이 저장소에 이미 있으면(이름만 바뀐 그림) 다시 올리지 않습니다.
+      changes.push(have.has(shas[path]) ? { path, sha: shas[path] } : { path, bytes: files[path] });
+    }
+    const deleted = [...new Set([...(prevManaged || []), ...(extraDeletes || [])])].filter((p) => AREA.test(p) && !files[p] && remote[p]).sort();
+    for (const path of deleted) changes.push({ path, delete: true });
+    return { changes, added, changed, deleted };
+  }
+
+  // 템플릿에서 온 뒤로 그대로인 파일 가운데, 이번에 만들지 않는 것
+  const templateLeftovers = (remote, files) =>
+    Object.keys(TEMPLATE_FILES)
+      .filter((p) => !files[p] && TEMPLATE_FILES[p].includes(remote[p]))
+      .sort();
+
+  // 건드리려는 파일 가운데, 마지막으로 본 뒤에 저장소에서 바뀐 것
+  const findConflicts = (paths, remote, known) => paths.filter((p) => (remote[p] || null) !== ((known || {})[p] || null));
+
+  function parsePortfolio(bytes) {
+    const data = JSON.parse(dec.decode(bytes));
+    if (!data || typeof data !== 'object' || !['software', 'hardware'].includes(data.type)) throw new Error('저장소의 portfolio.json 을 읽을 수 없습니다.');
+    const managed = Array.isArray(data.managed) ? data.managed.filter((p) => typeof p === 'string') : [];
+    delete data.managed;
+    return { state: data, managed };
+  }
+
+  // 저장소에서 읽어 옵니다. portfolio.json 이 없으면 state 는 null 입니다.
+  async function load(gh, full, branch) {
+    const snap = await gh.snapshot(full, branch);
+    const known = inArea(snap.tree);
+    const result = { head: snap.head, known, state: null, images: [], lost: 0 };
+    const sha = snap.tree['portfolio.json'];
+    if (!sha) return result;
+    const { state } = parsePortfolio(await gh.blob(full, sha));
+    result.state = state;
+    const placed = Gen.planImages(state).placed;
+    for (const im of placed) {
+      const blobSha = snap.tree[im.path];
+      if (!blobSha) {
+        result.lost++;
+        continue;
+      }
+      result.images.push({ id: im.id, bytes: await gh.blob(full, blobSha) });
+    }
+    return result;
+  }
+
+  // 저장하기 전에 무엇이 바뀌는지 계산합니다. 아직 아무것도 올리지 않습니다.
+  async function prepare(gh, { full, branch, state, getImage, known }) {
+    let snap = await gh.snapshot(full, branch);
+    let prevManaged = [];
+    if (snap.tree['portfolio.json']) {
+      try {
+        prevManaged = parsePortfolio(await gh.blob(full, snap.tree['portfolio.json'])).managed;
+      } catch (e) {
+        /* 읽을 수 없으면 지울 파일이 없는 것으로 봅니다 */
+      }
+    }
+    const built = await buildFiles(state, getImage);
+    const leftovers = templateLeftovers(snap.tree, built.files);
+    const plan = (withLeftovers) => planChanges({ files: built.files, shas: built.shas, remote: snap.tree, prevManaged, extraDeletes: withLeftovers ? leftovers : [] });
+    const basic = plan(false);
+    const conflicts = findConflicts([...basic.added, ...basic.changed, ...basic.deleted], snap.tree, known);
+    return { full, branch, snap, built, leftovers, plan, summary: basic, conflicts, first: !snap.tree['portfolio.json'] };
+  }
+
+  // prepare 의 결과를 커밋 하나로 올립니다. 돌려주는 known 을 다음 저장의 기준으로 씁니다.
+  async function commit(gh, prepared, { message, removeLeftovers, onProgress }) {
+    const { full, branch, built } = prepared;
+    let snap = prepared.snap;
+    const plan = prepared.plan(!!removeLeftovers);
+    const after = () => {
+      const tree = Object.assign({}, snap.tree);
+      for (const c of plan.changes) c.delete ? delete tree[c.path] : (tree[c.path] = built.shas[c.path]);
+      return inArea(tree);
+    };
+    if (!plan.changes.length) return { unchanged: true, head: snap.head, known: after() };
+    if (snap.empty) {
+      await gh.bootstrap(full, 'chore: start repository');
+      snap = await gh.snapshot(full, branch);
+    }
+    try {
+      const done = await gh.commit(full, { branch, parent: snap.head, baseTree: snap.treeSha, changes: plan.changes, message, onProgress });
+      return { unchanged: false, head: done.head, known: after(), plan };
+    } catch (e) {
+      if (e.status === 422 && /fast.forward|update is not/i.test(e.message)) throw new ConflictError([]);
+      throw e;
+    }
+  }
+
+  return { AREA, TEMPLATE_FILES, ConflictError, gitSha, buildFiles, planChanges, templateLeftovers, findConflicts, parsePortfolio, load, prepare, commit, inArea };
+});
