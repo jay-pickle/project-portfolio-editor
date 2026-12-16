@@ -12,6 +12,7 @@ const html = (md) => toHtml(md, (src) => (src === 'a.png' ? 'blob:a' : undefined
 
 // 1. 문법
 eq(html('# 제목'), '<h1>제목</h1>');
+eq(html('#### 제목'), '<h4>제목</h4>');
 eq(html('a **b** `c`'), '<p>a <strong>b</strong> <code>c</code></p>');
 eq(html('![그림](a.png)'), '<p><img alt="그림" src="blob:a"></p>');
 eq(html('![그림](없음.png)'), '<p><img alt="그림" src=""></p>');
@@ -24,13 +25,14 @@ eq(html('[글](docs/devlog.md)'), '<p><a>글</a></p>', '저장소 안의 주소�
 eq(html('[글](javascript:alert)'), '<p><a>글</a></p>');
 eq(html('`**그대로** [a](https://x.test)`'), '<p><code>**그대로** [a](https://x.test)</code></p>', '코드 안의 문법은 바꾸지 않는다');
 eq(html('| a | b |\n|---|---|\n| 1\\|2 | x<br>y |'), '<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>1|2</td><td>x<br>y</td></tr></tbody></table>');
+eq(html('&lt;b> &amp;'), '<p>&lt;b&gt; &amp;amp;</p>', '글자로 바꾼 태그는 글자로 보인다');
 eq(html('<b>"\'&'), '<p>&lt;b&gt;&quot;&#39;&amp;</p>');
 eq(html('| 표가 아닌 줄'), '<p>| 표가 아닌 줄</p>', '표가 아닌데 | 로 시작하면 멈춤');
 ok(html(generate({ type: 'software', learned: '| a | b |\n|---|---|\n| 1 | 2 |' }).files['README.md']).includes('| a | b |'), '여러 줄 칸에 표를 붙여 넣으면 멈춤');
 
 // 2. HTML 을 태그와 속성으로 나눕니다. 우리가 만들지 않는 태그나 속성이 하나라도 있으면 실패합니다.
 const ALLOWED = { a: ['href', 'target', 'rel'], img: ['alt', 'src'] };
-const PLAIN = ['h1', 'h2', 'h3', 'p', 'br', 'code', 'pre', 'strong', 'blockquote', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'ul', 'ol', 'li'];
+const PLAIN = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'br', 'code', 'pre', 'strong', 'blockquote', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'ul', 'ol', 'li'];
 function problem(out) {
   const rest = out.replace(/<(\/?)([a-z0-9]+)((?: [a-z]+="[^"<>]*")*)>/g, (all, close, tag, attrs) => {
     const names = [...attrs.matchAll(/ ([a-z]+)="/g)].map((m) => m[1]);

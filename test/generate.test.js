@@ -144,6 +144,41 @@ checks += 4;
   ok(readmeOf({ runSteps: [{ text: 'A' }, { text: 'B' }] }).includes('1. A\n2. B\n'), '코드가 없으면 붙여 쓴 목록');
 }
 
+// 6-7. 측정 기록: 수업자료에서 복사한 글(제목, 줄글, 열이 다른 표 여러 개)이 원래 모양대로 test-log 에 들어간다
+{
+  const pasted = ['## 엔코더 모터 연결과 첫 동작 (2026-12-16)', '', '### 바퀴 한 바퀴의 펄스 수', '', '| | 1회 | 2회 | 3회 | 평균 |', '|---|---|---|---|---|', '| 왼쪽 | 960 | 958 |   | 959 |', '', '바퀴 지름 65mm · 1m는 약 4701펄스', '', '### 바퀴가 돌기 시작하는 PWM', '', '왼쪽 60 · 오른쪽 64', '', '| 시험 | L | R |', '|:---|---|---:|', '| 바닥 1 | 10 | 12 |'].join('\n');
+  const hw = (st) => generate({ type: 'hardware', ...st }).files;
+  const log = hw({ tests: [{ what: 'Encoder calibration', measured: pasted, result: 'ok' }] })['docs/test-log.md'];
+  ok(log.includes('## 1. Encoder calibration\n\n### 엔코더 모터 연결과 첫 동작 (2026-12-16)\n\n#### 바퀴 한 바퀴의 펄스 수\n\n| | 1회 | 2회 | 3회 | 평균 |\n|---|---|---|---|---|\n| 왼쪽 | 960 | 958 |   | 959 |\n'), '붙여 넣은 표의 모양이 바뀜');
+  ok(log.includes('| 시험 | L | R |\n|:---|---|---:|\n| 바닥 1 | 10 | 12 |\n\n- **Result** — ok\n'), '두 번째 표가 깨짐');
+  ok(!log.includes('| Try |'), '붙여 넣은 표를 한 줄씩 쪼갬');
+  ok(hw({ tests: [{ what: 'A', measured: 'Box at 20 cm → 21 cm\na | b' }] })['docs/test-log.md'].includes('| 1 | Box at 20 cm → 21 cm |\n| 2 | a \\| b |'), '표가 아닌 글을 표로 봄');
+  // 붙여 넣은 글이 뒤의 글을 삼키지 않는다
+  const odd = hw({ tests: [{ what: 'A', measured: '|a|\n|---|\n<!-- 숨김\n```\n# 코드 안\n<!-- 그대로' }, { what: 'NEXT', result: 'r' }] })['docs/test-log.md'];
+  ok(odd.includes('&lt;!-- 숨김\n```\n# 코드 안\n<!-- 그대로\n```\n\n## 2. NEXT'), '닫지 않은 주석이나 코드 블록이 뒤의 글을 삼킴');
+  const T = '| a | b |\n|---|---|\n| x<br>y | <b>1 |\n\n';
+  const logOf = (measured) => hw({ tests: [{ what: 'A', measured }] })['docs/test-log.md'];
+  ok(logOf(T + '<details>\n`<b>` <https://x.test> 3 < 5').includes('| x<br>y | &lt;b>1 |\n\n&lt;details>\n`<b>` <https://x.test> 3 < 5\n'), '닫지 않은 태그가 뒤의 글을 바꿈');
+  ok(logOf(T + 'Big\n===\n\n  ## Small\n\n글\n---\n\n---').includes('### Big\n\n#### Small\n\n#### 글\n\n---\n'), '다른 모양의 제목이 시험 제목보다 커짐');
+  ok(logOf(T + '```\na\n\n\n\nb\n```').includes('```\na\n\n\n\nb\n```'), '코드 안의 빈 줄이 사라짐');
+  ok(logOf('1.2\n| - |\n1.3').includes('| 1 | 1.2 |'), '표가 아닌 줄을 표로 봄');
+
+  // README 에는 목표와 통과 여부가 있는 시험만 나온다
+  const tests = [{ what: 'Calibration', measured: pasted }, { what: 'Stop', goal: '20 cm', result: '19 cm', pass: 'Yes' }, { what: 'No verdict', goal: '1 s', result: '2 s' }];
+  const readme = hw({ tests })['README.md'];
+  ok(readme.includes('| What I tested | Goal | Result | Pass |\n|---|---|---|---|\n| Stop | 20 cm | 19 cm | Yes |\n\nFull test records:'), 'README 의 시험 표');
+  ok(!readme.includes('Calibration') && !readme.includes('No verdict'), '통과를 따지지 않는 측정이 README 표에 나옴');
+  const only = hw({ tests: tests.slice(0, 1) })['README.md'];
+  ok(only.includes('## Test Results\n\nFull test records:') && !only.includes('| What I tested |'), '보정 측정만 있을 때 빈 표가 나옴');
+
+  // devlog 의 Result 에는 숫자가 있을 때만 링크가 붙는다
+  const devlog = [{ date: '2026-12-16', result: '1 m is about 4,701 pulses' }, { date: '2026-12-17', result: 'Working motor' }, { date: '2026-12-18', result: 'Wired HC-SR04 to D9 on the v2 board' }];
+  const log2 = hw({ tests, devlog })['docs/devlog.md'];
+  ok(log2.includes('- **Result** — 1 m is about 4,701 pulses ([test log](test-log.md))\n') && log2.includes('- **Result** — Working motor\n') && log2.includes('v2 board\n'), 'devlog 의 test-log 링크');
+  ok(!hw({ devlog })['docs/devlog.md'].includes('test-log'), '없는 파일로 가는 링크가 붙음');
+  ok(!generate({ type: 'software', devlog, tests }).files['docs/devlog.md'].includes('test-log'), '소프트웨어 프로젝트에 링크가 붙음');
+}
+
 // 7. 빈 상태에서는 제목만 나온다
 for (const type of ['software', 'hardware']) {
   const out = generate({ type });

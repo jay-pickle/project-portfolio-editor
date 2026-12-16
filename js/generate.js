@@ -17,6 +17,41 @@
       .join('\n')
       .replace(/([^\n])\n(?=[^\n])/g, '$1  \n');
   const cell = (v) => oneLine(v, '<br>').replace(/\|/g, '\\|');
+  // 마크다운 표가 들어 있는지: 표의 첫 줄 바로 아래에 칸을 나누는 줄(|---|---|)이 있으면 표로 봅니다.
+  const hasTable = (v) => {
+    const lines = t(v).split(/\r?\n/).map((l) => l.trim());
+    return lines.some((l, i) => i > 0 && lines[i - 1].startsWith('|') && /^\|[ \t:|-]+\|$/.test(l) && l.includes('-'));
+  };
+  // 붙여 넣은 측정 기록을 원래 모양대로 둡니다. 문서의 나머지를 깨뜨릴 수 있는 것만 고칩니다.
+  //   제목: 시험 제목(##) 아래로 내립니다. 코드 블록: 닫지 않았으면 닫습니다.
+  //   HTML 태그와 주석: 뒤의 글을 숨기거나 모양을 바꾸지 못하게 글자로 둡니다(<br> 과 <주소> 는 그대로).
+  function record(v) {
+    const parts = []; // { line, text: 코드 블록 밖의 글인지, level: 제목이면 1~6 }
+    let fence = '';
+    for (const raw of t(v).replace(/\r\n?/g, '\n').split('\n')) {
+      const line = raw.trimEnd();
+      const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+      if (fence || mark) {
+        if (!fence) fence = mark[1];
+        else if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !line.trim().slice(mark[1].length)) fence = '';
+        parts.push({ line });
+        continue;
+      }
+      const prev = parts[parts.length - 1];
+      const under = /^ {0,3}(=+|-+)$/.exec(line);
+      const atx = /^ {0,3}(#{1,6})(?: +(.*))?$/.exec(line);
+      // 글 아래에 === 나 --- 를 그은 제목
+      if (under && prev && prev.text && !prev.level && /^ {0,3}[^\s|>#*+-]/.test(prev.line)) {
+        prev.level = under[1][0] === '=' ? 1 : 2;
+        prev.line = prev.line.trim();
+      } else parts.push(atx ? { line: atx[2] || '', text: true, level: atx[1].length } : { line, text: true });
+    }
+    const top = Math.min(7, ...parts.filter((p) => p.level).map((p) => p.level));
+    const plain = (line) => line.split(/(`+[^`]*`+)/).map((x, i) => (i % 2 ? x : x.replace(/<(?=[a-z/!?])(?!br ?\/?>|https?:)/gi, '&lt;'))).join('');
+    const out = parts.map((p) => (p.text ? (p.level ? '#'.repeat(Math.min(6, p.level - top + 3)) + ' ' : '') + plain(p.line) : p.line));
+    if (fence) out.push(fence);
+    return out.join('\n');
+  }
   // 한 칸에 하나씩 쓴 항목 목록. 빈 칸은 뺍니다.
   const items = (v) => (Array.isArray(v) ? v : v == null ? [] : [v]).map((x) => (typeof x === 'string' ? x : '')).filter((x) => t(x));
 
@@ -106,6 +141,8 @@
     const issues = filled(state.issues, ['title', 'summary', 'symptom', 'checks', 'cause', 'solution', 'beforeAfter', 'verification']);
     const features = filled(state.features, ['title', 'desc', 'image']);
 
+    const tests = hw ? filled(state.tests, ['what', 'goal', 'setup', 'measured', 'result', 'changed']) : [];
+
     // ---------- docs/devlog.md ----------
     if (devlog.length) {
       const out = ['# Devlog', ''];
@@ -115,7 +152,8 @@
         const item = (label, v) => t(v) && out.push(`- **${label}** — ${inline(v)}`);
         item('Goal', d.goal);
         item('Done', d.done);
-        item('Result', d.result);
+        // 잰 숫자를 적은 날에는 자세한 측정 기록으로 가는 링크를 붙입니다. v2, D9 처럼 이름에 든 숫자는 빼고 봅니다.
+        item('Result', t(d.result) && tests.length && /(?<![A-Za-z0-9])\d/.test(d.result) ? inline(d.result) + ' ([test log](test-log.md))' : d.result);
         item('Problem', d.problem);
         item('Next', d.next);
         const photo = img(d.photo, 'Week ' + (index + 1), 'docs/devlog.md');
@@ -148,7 +186,6 @@
     const wiring = hw ? filled(state.wiring, ['part', 'partPin', 'boardPin', 'note']) : [];
     const power = hw ? filled(state.power, ['source', 'voltage', 'powers']) : [];
     const cad = hw ? filled(state.cad, ['file', 'part', 'qty', 'notes']) : [];
-    const tests = hw ? filled(state.tests, ['what', 'goal', 'setup', 'measured', 'result', 'changed']) : [];
     const buildLog = hw ? filled(state.buildLog, ['title', 'image', 'caption']) : [];
     const hasCircuit = hw && !!byId[state.circuitImage];
 
@@ -192,20 +229,22 @@
 
     if (tests.length) {
       const out = ['# Test Log', ''];
+      const records = []; // 빈 줄을 정리한 다음에 끼워 넣어, 붙여 넣은 글의 빈 줄을 그대로 둡니다
       tests.forEach((x, i) => {
         out.push(`## ${i + 1}. ${inline(x.what) || 'Untitled'}`, '');
         const item = (label, v) => t(v) && out.push(`- **${label}** — ${inline(v)}`);
         item('Goal', x.goal);
         item('Setup', x.setup);
         const lines = t(x.measured).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-        if (lines.length) {
+        if (hasTable(x.measured)) out.push('', '\u0000' + (records.push(record(x.measured)) - 1) + '\u0000', '');
+        else if (lines.length) {
           out.push('', table(['Try', 'Measured'], lines.map((l, k) => ({ n: String(k + 1), l })), ['n', 'l']), '');
         }
         item('Result', x.result);
         item('What I changed after this test', x.changed);
         out.push('');
       });
-      files['docs/test-log.md'] = out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n';
+      files['docs/test-log.md'] = out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd().replace(/\u0000(\d+)\u0000/g, (m, k) => records[+k]) + '\n';
     }
 
     // ---------- README.md ----------
@@ -317,7 +356,9 @@
       // Test Results
       const T = [];
       if (tests.length) {
-        T.push(table(['What I tested', 'Goal', 'Result', 'Pass'], tests, ['what', 'goal', 'result', 'pass']), '');
+        // 목표와 통과 여부가 있는 시험만 표에 올립니다. 보정이나 튜닝 측정은 docs/test-log.md 에만 둡니다.
+        const judged = tests.filter((x) => t(x.goal) && t(x.pass));
+        if (judged.length) T.push(table(['What I tested', 'Goal', 'Result', 'Pass'], judged, ['what', 'goal', 'result', 'pass']), '');
         T.push('Full test records: [docs/test-log.md](docs/test-log.md)', '');
       }
       section('Test Results', T.length ? T.slice(0, -1) : []);

@@ -9,7 +9,7 @@
   // 글 한 줄 → HTML. 문법을 한 번에 하나씩 떼어 내고, 남은 글은 모두 esc 를 거칩니다.
   // 만든 HTML 을 다시 치환하지 않습니다. 다시 치환하면 속성 안에 태그가 끼어들 수 있습니다.
   // 대괄호 안에는 대괄호를 받지 않습니다. 받으면 ![ 를 길게 되풀이한 글에서 화면이 멈춥니다.
-  const INLINE = /<br>|`([^`]+)`|!\[([^\[\]]*)\]\(([^)\s]+)\)|\[((?:!\[[^\[\]]*\]\([^)\s]+\)|[^\[\]])+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*/g;
+  const INLINE = /<br>|&lt;|`([^`]+)`|!\[([^\[\]]*)\]\(([^)\s]+)\)|\[((?:!\[[^\[\]]*\]\([^)\s]+\)|[^\[\]])+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*/g;
   function inlineMd(text, resolve) {
     let out = '';
     let last = 0;
@@ -23,7 +23,7 @@
         const open = /^https?:\/\//.test(href) ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">` : '<a>';
         out += open + inlineMd(label, resolve) + '</a>';
       } else if (bold != null) out += `<strong>${inlineMd(bold, resolve)}</strong>`;
-      else out += '<br>';
+      else out += all === '<br>' ? '<br>' : '&lt;';
     }
     return out + esc(text.slice(last));
   }
@@ -43,7 +43,7 @@
       const line = lines[i];
       let m;
       if (!line.trim()) i++;
-      else if ((m = /^(#{1,3}) (.*)$/.exec(line))) {
+      else if ((m = /^(#{1,6}) (.*)$/.exec(line))) {
         out.push(`<h${m[1].length}>${inl(m[2])}</h${m[1].length}>`);
         i++;
       } else if (line.startsWith('> ')) {
@@ -89,7 +89,7 @@
       } else {
         // 표가 아닌데 | 로 시작하는 줄도 여기로 옵니다. 첫 줄은 무조건 넣어야 끝없이 돌지 않습니다.
         const para = [lines[i++]];
-        while (i < lines.length && lines[i].trim() && !/^(#{1,3} |> |- |\d+\. |\||`{3,})/.test(lines[i])) para.push(lines[i++]);
+        while (i < lines.length && lines[i].trim() && !/^(#{1,6} |> |- |\d+\. |\||`{3,})/.test(lines[i])) para.push(lines[i++]);
         out.push(`<p>${para.map(inl).join('<br>')}</p>`);
       }
     }
