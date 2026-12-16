@@ -86,6 +86,7 @@
     }
 
     const slim = (r) => ({
+      id: String(r.id), // 이름을 바꿔도 그대로인 번호. 초안을 이 번호로 보관합니다.
       full: r.full_name,
       private: !!r.private,
       branch: r.default_branch,
@@ -124,18 +125,21 @@
           throw e;
         }
         const data = await call('GET', '/repos/' + full + '/git/trees/' + commit.commit.tree.sha + '?recursive=1');
+        // 일부만 온 목록으로 저장하면 있는 파일을 없는 것으로 보고 덮어씁니다.
+        if (data.truncated) throw new GitHubError(-1, '저장소에 파일이 너무 많아 열 수 없습니다. node_modules 같은 폴더가 올라가 있으면 지워 주세요.');
         const tree = {};
         for (const t of data.tree) if (t.type === 'blob') tree[t.path] = t.sha;
-        return { empty: false, head: commit.sha, treeSha: commit.commit.tree.sha, tree, truncated: !!data.truncated };
+        return { empty: false, head: commit.sha, date: (commit.commit.committer && commit.commit.committer.date) || null, treeSha: commit.commit.tree.sha, tree };
       },
 
       blob: (full, sha) => call('GET', '/repos/' + full + '/git/blobs/' + sha, null, true),
 
       // 빈 저장소에는 커밋을 쌓을 바탕이 없어, 파일 하나로 첫 커밋을 만듭니다.
-      bootstrap: (full, message) => call('PUT', '/repos/' + full + '/contents/README.md', { message, content: base64(new TextEncoder().encode('# Project\n')) }),
+      bootstrap: (full, message, author) => call('PUT', '/repos/' + full + '/contents/README.md', Object.assign({ message, content: base64(new TextEncoder().encode('# Project\n')) }, author ? { author, committer: author } : {})),
 
       // changes: [{ path, bytes } | { path, sha } | { path, delete: true }] 를 커밋 하나로 올립니다.
-      async commit(full, { branch, parent, baseTree, changes, message, onProgress }) {
+      // author: 커밋에 남는 이름과 이메일. 넣지 않으면 GitHub 이 계정의 실제 이메일을 쓸 수 있습니다.
+      async commit(full, { branch, parent, baseTree, changes, message, author, onProgress }) {
         const uploads = changes.filter((c) => c.bytes);
         let done = 0;
         const shas = await pool(uploads, 4, async (c) => {
@@ -148,13 +152,16 @@
           base_tree: baseTree,
           tree: changes.map((c) => ({ path: c.path, mode: '100644', type: 'blob', sha: c.delete ? null : uploaded.get(c.path) || c.sha })),
         });
-        const commit = await call('POST', '/repos/' + full + '/git/commits', { message, tree: tree.sha, parents: [parent] });
+        const commit = await call('POST', '/repos/' + full + '/git/commits', Object.assign({ message, tree: tree.sha, parents: [parent] }, author ? { author, committer: author } : {}));
         // force 를 쓰지 않습니다. 그 사이 다른 커밋이 올라왔으면 422 로 실패합니다.
-        await call('PATCH', '/repos/' + full + '/git/refs/heads/' + branch, { sha: commit.sha, force: false });
+        await call('PATCH', '/repos/' + full + '/git/refs/heads/' + branch.split('/').map(encodeURIComponent).join('/'), { sha: commit.sha, force: false });
         return { head: commit.sha, treeSha: tree.sha };
       },
     };
   }
 
-  return { create, GitHubError, base64 };
+  // 커밋에 남길 이름과 이메일. GitHub 이 계정마다 주는 비공개용 주소라 학생의 이메일이 드러나지 않습니다.
+  const authorOf = (user) => ({ name: user.login, email: user.id + '+' + user.login + '@users.noreply.github.com' });
+
+  return { create, authorOf, GitHubError, base64 };
 });

@@ -6,7 +6,9 @@
   else root.PortfolioGen = api;
 })(typeof self !== 'undefined' ? self : this, function () {
   const t = (v) => (v == null ? '' : String(v)).trim();
-  const inline = (v) => t(v).replace(/\s*\r?\n\s*/g, ' ');
+  // 줄바꿈을 sep 으로 잇습니다. 빈칸을 길게 넣은 글에서 느려지지 않게 줄 단위로 나눠 다룹니다.
+  const oneLine = (v, sep) => t(v).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join(sep);
+  const inline = (v) => oneLine(v, ' ');
   // 여러 줄로 쓴 글: README 파일에서는 줄바꿈 하나가 사라지므로, 줄 끝에 공백 두 칸을 붙여 줄바꿈을 살립니다.
   const para = (v) =>
     t(v)
@@ -14,7 +16,7 @@
       .map((l) => l.trimEnd())
       .join('\n')
       .replace(/([^\n])\n(?=[^\n])/g, '$1  \n');
-  const cell = (v) => t(v).replace(/\|/g, '\\|').replace(/\s*\r?\n\s*/g, '<br>');
+  const cell = (v) => oneLine(v, '<br>').replace(/\|/g, '\\|');
   // 한 칸에 하나씩 쓴 항목 목록. 빈 칸은 뺍니다.
   const items = (v) => (Array.isArray(v) ? v : v == null ? [] : [v]).map((x) => (typeof x === 'string' ? x : '')).filter((x) => t(x));
 
@@ -61,9 +63,9 @@
     const meta = state.images || {};
     const hw = state.type === 'hardware';
     const placed = [];
-    const byId = {};
+    const byId = Object.create(null);
     const put = (id, base) => {
-      if (!id || !meta[id] || byId[id]) return;
+      if (!id || !Object.prototype.hasOwnProperty.call(meta, id) || !meta[id] || byId[id]) return;
       const path = base + '.' + (meta[id].ext || 'jpg');
       byId[id] = path;
       placed.push({ id, path });
@@ -366,7 +368,7 @@
         const pad = ' '.repeat(`${i + 1}. `.length);
         const blocks = [];
         if (t(r.text)) blocks.push(inline(r.text));
-        const code = String(r.code == null ? '' : r.code).replace(/\r\n?/g, '\n').replace(/^\n+/, '').replace(/\s+$/, '');
+        const code = String(r.code == null ? '' : r.code).replace(/\r\n?/g, '\n').replace(/^\n+/, '').trimEnd();
         if (code) {
           const longest = Math.max(0, ...(code.match(/`+/g) || []).map((x) => x.length));
           const fence = '`'.repeat(Math.max(3, longest + 1));

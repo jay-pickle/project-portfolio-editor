@@ -1,52 +1,89 @@
-// GitHub 연동 화면: 로그인, 저장소 고르기, 불러오기, 저장.
+// 로그인, 저장소 고르기, 초안 자동저장, GitHub 에 저장하는 화면.
+// 로그인하고 저장소를 연 다음에만 편집 화면이 열립니다.
 // app.js 보다 먼저 읽히고, app.js 가 준비를 마치면 init(api) 를 부릅니다.
 (function () {
   'use strict';
-  const LINK_KEY = 'portfolio-editor:link';
+  const LAST_KEY = 'portfolio-editor:last'; // 마지막으로 연 저장소 { id, login }. 탭마다 따로 기억하고, 새 탭은 마지막 것을 이어받습니다.
+  const LOCK = 'portfolio-editor:repo:';
   const TEMPLATES = { 소프트웨어: 'https://github.com/Pickle-Inc/project-portfolio-software-template/generate', 하드웨어: 'https://github.com/Pickle-Inc/project-portfolio-hardware-template/generate' };
+  const SCHEMA = window.PORTFOLIO_SCHEMA;
   const Auth = window.PortfolioAuth;
   const Sync = window.PortfolioSync;
   const GH = window.GitHubApi;
+  const Drafts = window.PortfolioDrafts;
+  const Clean = window.PortfolioClean;
 
   let app = null; // app.js 가 넘겨 준 창구
   let el = null;
-  let ready = false;
-  let busy = null; // 진행 중이면 화면에 보일 글
-  let login = null; // 로그인한 GitHub 아이디
+  let me = null; // 로그인한 계정 { id, login }
+  let repos = { viaApp: true, repos: [] };
+  let work = null; // 지금 연 초안 (js/drafts.js 의 초안 한 건)
+  let release = null; // 연 저장소의 잠금을 푸는 함수
+  let busy = null; // GitHub 에 저장하는 중이면 화면에 보일 글
+  let opening = 0; // 저장소를 여는 중이면 1 이상
+  let saving = false; // 저장 창을 띄운 때부터 저장을 마칠 때까지
+  let laterLogout = null; // 열거나 저장하는 사이에 다른 탭에서 로그아웃했으면, 마친 뒤에 따릅니다
+  let local = 'saved'; // 이 컴퓨터에 저장된 상태: saving · saved · error
   let edits = 0; // 고칠 때마다 늘어납니다. 저장하는 사이에 고쳤는지 알아냅니다.
-  // 연결한 저장소: { repo, branch, known: { 경로: sha }, dirty, savedAt, login }
-  let link = (() => {
+
+  const $ = (id) => document.getElementById(id);
+  const store = Drafts.openStore(window.indexedDB);
+  const saver = Drafts.autosaver({ store, onStatus: (s) => ((local = s), renderBar()) });
+  const channel = window.BroadcastChannel ? new BroadcastChannel('portfolio-editor') : null;
+  const gh = () => GH.create({ token: Auth.token() });
+  const signedIn = () => !!Auth.token();
+  const readLast = () => {
     try {
-      const v = JSON.parse(localStorage.getItem(LINK_KEY) || 'null');
-      return v && typeof v.repo === 'string' && typeof v.branch === 'string' ? v : null;
+      return JSON.parse(sessionStorage.getItem(LAST_KEY) || localStorage.getItem(LAST_KEY) || 'null');
     } catch (e) {
       return null;
     }
-  })();
-  const writeLink = () => {
+  };
+  const writeLast = (v) => {
     try {
-      link ? localStorage.setItem(LINK_KEY, JSON.stringify(link)) : localStorage.removeItem(LINK_KEY);
+      for (const s of [sessionStorage, localStorage]) v ? s.setItem(LAST_KEY, JSON.stringify(v)) : s.removeItem(LAST_KEY);
     } catch (e) {
-      /* 저장 공간이 없으면 다음에 저장소를 다시 고릅니다 */
+      /* 다음에 저장소를 다시 고르면 됩니다 */
     }
   };
-  const gh = () => GH.create({ token: Auth.token() });
-  const available = () => ready && Auth.mode() !== 'none';
-  const signedIn = () => !!Auth.token();
-  const setBusy = (text) => ((busy = text), renderBar());
 
-  function fail(e) {
-    if (e && e.status === 401) {
-      Auth.logout();
-      login = null;
-      refresh();
-      return app.toast('로그인이 끝났습니다. 다시 로그인해 주세요. 쓴 내용은 이 브라우저에 남아 있습니다.');
-    }
-    if (e && e.status === 404) return app.toast('저장소를 찾을 수 없습니다. 앱이 이 저장소에 설치되어 있는지 확인해 주세요.');
-    if (e && e.status === 403) return app.toast('GitHub 이 요청을 거절했습니다. 이 저장소에 쓸 권한이 있는지 확인해 주세요.');
-    app.toast((e && e.message) || '알 수 없는 문제가 생겼습니다.');
+  // 같은 저장소를 두 탭에서 함께 고치지 못하게 잠급니다. 탭을 닫으면 브라우저가 풉니다.
+  // 돌려주는 함수를 부르면 풀리고, 다 풀릴 때까지 기다릴 수 있습니다. 이미 잠겨 있으면 null.
+  function takeLock(id) {
+    if (!navigator.locks) return Promise.resolve(async () => {});
+    return new Promise((resolve) => {
+      const done = navigator.locks.request(LOCK + id, { ifAvailable: true }, (lock) => (lock ? new Promise((free) => resolve(() => (free(), done))) : resolve(null)));
+      done.catch(() => resolve(async () => {}));
+    });
   }
-  const refresh = () => (renderBar(), app.render());
+
+  // 열거나 저장하는 도중에는 로그아웃하지 않습니다. 중간에 끊으면 지운 초안이 되살아나거나 내용이 섞입니다.
+  const working = () => !!busy || opening > 0;
+  const setBusy = (text) => ((busy = text), renderBar());
+  async function during(fn) {
+    opening++;
+    renderBar();
+    try {
+      return await fn();
+    } finally {
+      opening--;
+      renderBar();
+      settleLogout();
+    }
+  }
+  function settleLogout() {
+    if (working() || saving || !laterLogout) return;
+    const m = laterLogout;
+    laterLogout = null;
+    followLogout(m);
+  }
+
+  function explain(e) {
+    if (e && e.status === 404) return '저장소를 찾을 수 없습니다. 저장소가 지워졌거나, 앱이 이 저장소에 설치되어 있지 않습니다.';
+    if (e && e.status === 403) return 'GitHub 이 요청을 거절했습니다. 이 저장소에 쓸 권한이 있는지 확인하고, 잠시 뒤에 다시 해 주세요.';
+    if (e && e.status >= 500) return 'GitHub 에 문제가 있습니다. 잠시 뒤에 다시 해 주세요.';
+    return (e && e.message) || '알 수 없는 문제가 생겼습니다.';
+  }
 
   // ---------- 대화 상자 ----------
   // build(close) 가 내용을 만들고, 버튼이나 close(값) 으로 닫습니다. Esc 로 닫으면 null.
@@ -58,7 +95,7 @@
       dlg.append(
         el('h2', {}, title),
         el('div', { class: 'modal-body' }, build(close)),
-        el('div', { class: 'modal-actions' }, (actions || [{ key: null, label: '닫기' }]).map((a) => el('button', { type: 'button', class: 'btn' + (a.primary ? ' primary' : '') + (a.danger ? ' danger' : ''), onclick: () => close(typeof a.key === 'function' ? a.key() : a.key) }, a.label)))
+        el('div', { class: 'modal-actions' }, (actions || [{ key: null, label: '닫기' }]).map((a) => el('button', { type: 'button', class: 'btn' + (a.primary ? ' primary' : '') + (a.danger ? ' danger' : ''), onclick: () => close(a.key) }, a.label)))
       );
       dlg.addEventListener('close', () => (dlg.remove(), resolve(result)));
       document.body.append(dlg);
@@ -66,52 +103,281 @@
     });
   }
   const fileList = (label, paths) => paths.length > 0 && el('details', { class: 'more' }, el('summary', {}, `${label} ${paths.length}개`), el('ul', { class: 'file-list' }, paths.map((p) => el('li', {}, p))));
+  const outLink = (href, text) => el('a', { href, target: '_blank', rel: 'noopener noreferrer' }, text);
+  const when = (ms) => {
+    const d = new Date(ms);
+    const time = d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+    return d.toDateString() === new Date().toDateString() ? time : d.getMonth() + 1 + '월 ' + d.getDate() + '일 ' + time;
+  };
+
+  // ---------- 편집하기 전의 화면 ----------
+  function screen(title, ...nodes) {
+    $('editor').hidden = true;
+    $('type-switch').hidden = true;
+    $('gate').hidden = false;
+    $('gate').replaceChildren(el('h1', { tabindex: '-1' }, title), ...nodes.flat().filter(Boolean));
+    renderBar();
+    $('gate').querySelector('h1').focus();
+  }
+  const waitScreen = (text) => screen(text);
+  const errorScreen = (text, retry) => screen('열지 못했습니다', el('div', { class: 'notice' }, text), el('div', { class: 'row' }, el('button', { type: 'button', class: 'btn primary', onclick: retry }, '다시 시도'), signedIn() && el('button', { type: 'button', class: 'btn', onclick: logoutFlow }, '로그아웃')));
+
+  function loginScreen(notice) {
+    const dev = Auth.mode() === 'dev';
+    screen(
+      'GitHub 으로 로그인해 시작합니다',
+      notice && el('div', { class: 'notice' }, notice),
+      el('p', {}, '한국어 질문에 답하면 포트폴리오 파일을 만들어 내 GitHub 저장소에 올려 줍니다.'),
+      el(
+        'ol',
+        { class: 'steps' },
+        el('li', {}, el('strong', {}, 'GitHub 으로 로그인합니다.'), el('p', {}, '계정이 없으면 ', outLink('https://github.com/signup', 'GitHub 에서 먼저 만듭니다'), '.')),
+        el('li', {}, el('strong', {}, '내 포트폴리오 저장소를 고릅니다.'), el('p', {}, '저장소가 아직 없어도 다음 화면에서 만들 수 있습니다.')),
+        el('li', {}, el('strong', {}, '질문에 답하고 「GitHub 에 저장」을 누릅니다.'), el('p', {}, '쓴 내용은 이 컴퓨터와 내 저장소에만 저장됩니다. 이 사이트의 서버에는 남지 않습니다.'))
+      ),
+      el(
+        'div',
+        { class: 'row' },
+        dev
+          ? el('button', { type: 'button', class: 'btn primary', onclick: async () => (await devToken()) && enter() }, '개발용 토큰 넣기')
+          : [el('button', { type: 'button', class: 'btn primary', onclick: () => Auth.login() }, 'GitHub 으로 로그인'), el('button', { type: 'button', class: 'btn', onclick: () => Auth.login({ pickAccount: true }) }, '다른 계정으로 로그인')]
+      )
+    );
+  }
+
+  // moving: 열 수 없게 된 저장소의 초안. 있으면, 고른 저장소로 그 초안을 옮깁니다.
+  async function chooseScreen({ notice, moving } = {}) {
+    const list = repos.repos.filter((r) => r.canPush);
+    const last = readLast();
+    const stranded = moving ? [] : (await store.list().catch(() => [])).filter((d) => d.login === me.login && !list.some((r) => r.id === d.id));
+    const install = Auth.installUrl();
+    const steps = el(
+      'ol',
+      { class: 'steps' },
+      el('li', {}, el('strong', {}, '템플릿으로 저장소를 만듭니다.'), el('p', {}, '이미 만들었으면 건너뜁니다. 새 탭이 열리면 이름을 쓰고 Create repository 를 누릅니다.'), el('div', { class: 'row' }, Object.entries(TEMPLATES).map(([name, href]) => el('a', { class: 'btn', href, target: '_blank', rel: 'noopener noreferrer' }, name + ' 템플릿')))),
+      repos.viaApp &&
+        install &&
+        el('li', {}, el('strong', {}, '그 저장소에 앱을 설치합니다.'), el('p', {}, '처음에는 「All repositories」가 골라져 있습니다. 「Only select repositories」로 바꾸고, 포트폴리오 저장소 하나만 고릅니다.'), el('div', { class: 'row' }, el('a', { class: 'btn', href: install }, '저장소에 앱 설치하기'))),
+      el('li', {}, el('strong', {}, '목록을 다시 확인합니다.'), el('p', {}, '돌아와도 저장소가 보이지 않으면 누릅니다.'), el('div', { class: 'row' }, el('button', { type: 'button', class: 'btn', onclick: () => enter({ choose: true }) }, '다시 확인')))
+    );
+    screen(
+      moving ? '초안을 옮길 저장소를 고릅니다' : '포트폴리오 저장소를 고릅니다',
+      notice && el('div', { class: 'notice' }, notice),
+      moving && el('p', {}, el('strong', {}, moving.repo), ' 에서 쓰던 초안을 고른 저장소로 옮깁니다. ', el('button', { type: 'button', class: 'link-btn', onclick: () => chooseScreen() }, '옮기지 않기')),
+      list.length > 0 &&
+        el(
+          'ul',
+          { class: 'repo-list' },
+          list.map((r) =>
+            el('li', {}, el('button', { type: 'button', onclick: () => (moving ? moveDraft(moving, r) : openRepo(r)) }, el('span', { class: 'repo-name' }, r.full), r.private && el('span', { class: 'to' }, '비공개'), last && last.id === r.id && last.login === me.login && el('span', { class: 'to' }, '마지막으로 연 저장소')))
+          )
+        ),
+      !list.length && el('p', {}, repos.viaApp ? '아직 앱을 설치한 저장소가 없습니다. 아래 순서대로 한 번만 하면 됩니다.' : '쓸 수 있는 저장소가 없습니다.'),
+      stranded.map((d) =>
+        el(
+          'div',
+          { class: 'cloud-box' },
+          el('p', {}, el('strong', {}, d.repo), ' 을(를) 열 수 없지만, 이 컴퓨터에 초안이 남아 있습니다', d.updatedAt ? ' (' + when(d.updatedAt) + ')' : '', '.'),
+          el('div', { class: 'row' }, list.length > 0 && el('button', { type: 'button', class: 'btn', onclick: () => chooseScreen({ moving: d }) }, '다른 저장소로 옮기기'), el('button', { type: 'button', class: 'btn danger', onclick: () => dropDraft(d) }, '초안 지우기'))
+        )
+      ),
+      list.length ? el('details', { class: 'more' }, el('summary', {}, '목록에 없는 저장소를 쓰려면'), steps) : steps
+    );
+  }
+  async function dropDraft(d) {
+    const ok = await modal('초안을 지울까요?', () => [el('p', {}, el('strong', {}, d.repo), ' 의 초안을 이 컴퓨터에서 지웁니다. 되돌릴 수 없습니다.')], [{ key: true, label: '지우기', danger: true }, { key: null, label: '취소' }]);
+    if (ok) await store.remove(d.id).catch((e) => app.toast(explain(e)));
+    chooseScreen();
+  }
+  const moveDraft = (from, repo) => during(() => doMove(from, repo));
+  async function doMove(from, repo) {
+    waitScreen('초안을 옮기는 중…');
+    const free = await takeLock(repo.id);
+    if (!free) return chooseScreen({ moving: from, notice: repo.full + ' 이(가) 다른 탭에서 열려 있습니다. 그 탭을 닫고 다시 고릅니다.' });
+    try {
+      const confirm = () => modal('이미 포트폴리오가 있는 저장소입니다', () => [el('p', {}, el('strong', {}, repo.full), ' 에 있는 포트폴리오와 초안 대신, 옮긴 초안으로 이어 씁니다. 다음에 저장하면 저장소의 내용도 바뀝니다.')], [{ key: true, label: '초안으로 바꾸기', danger: true }, { key: null, label: '취소' }]);
+      const moved = await Drafts.move({ gh: gh(), store, from, repo, login: me.login, confirm });
+      await free();
+      return moved ? openRepo(repo) : chooseScreen({ moving: from });
+    } catch (e) {
+      await free();
+      if (e.status === 401) return expired();
+      return chooseScreen({ moving: from, notice: explain(e) });
+    }
+  }
+  const lockedScreen = (repo) =>
+    screen(
+      '다른 탭에서 열려 있습니다',
+      el('p', {}, el('strong', {}, repo.full), ' 을(를) 이 브라우저의 다른 탭에서 고치고 있습니다. 두 곳에서 함께 고치면 내용이 섞이므로, 그 탭에서 이어 쓰거나 그 탭을 닫습니다.'),
+      el('div', { class: 'row' }, el('button', { type: 'button', class: 'btn primary', onclick: () => openRepo(repo) }, '다시 확인'), el('button', { type: 'button', class: 'btn', onclick: () => enter({ choose: true }) }, '다른 저장소 고르기'))
+    );
+  function expired() {
+    Auth.logout();
+    me = null;
+    loginScreen('로그인이 끝났습니다. 다시 로그인하면 이어서 쓸 수 있습니다.');
+  }
+
+  // ---------- 시작 ----------
+  async function start() {
+    waitScreen('여는 중…');
+    try {
+      await store.ready();
+    } catch (e) {
+      return errorScreen('이 브라우저에는 글을 저장할 수 없습니다. 시크릿 창이면 일반 창에서 열고, 컴퓨터의 남은 공간도 확인해 주세요.', start);
+    }
+    await Auth.init();
+    if (Auth.mode() === 'none') return errorScreen('로그인 서버에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 시도해 주세요. 쓰던 초안은 이 컴퓨터에 남아 있습니다.', start);
+    const back = await Auth.handleRedirect();
+    if (!signedIn()) return loginScreen(back && (back.error || (back.installed && '이어서 로그인해 주세요.')));
+    const notice = back && (back.error || (back.requested ? '조직 관리자에게 앱 설치를 요청했습니다. 승인되면 목록에 나옵니다.' : null));
+    return enter({ choose: !!(back && (back.installed || back.error)), notice });
+  }
+
+  // 로그인한 뒤: 계정과 저장소 목록을 읽고, 마지막에 열었던 저장소를 엽니다.
+  const enter = (opts) => during(() => doEnter(opts));
+  async function doEnter({ choose, notice } = {}) {
+    waitScreen('GitHub 에서 확인하는 중…');
+    try {
+      const user = await gh().user();
+      me = { id: user.id, login: user.login };
+      repos = await gh().repos();
+    } catch (e) {
+      return e.status === 401 ? expired() : errorScreen(explain(e), () => enter({ choose, notice }));
+    }
+    const usable = (id) => repos.repos.find((r) => r.id === id && r.canPush);
+    const saveTo = Auth.takeSaveTo();
+    if (saveTo && usable(saveTo)) return openRepo(usable(saveTo), { save: true });
+    const last = readLast();
+    const found = !choose && last && last.login === me.login && usable(last.id);
+    return found ? openRepo(found) : chooseScreen({ notice });
+  }
+
+  // save: 열고 나서 저장 창을 띄울지, discard: 초안을 버리고 저장소의 내용을 쓸지
+  const openRepo = (repo, opts) => during(() => doOpen(repo, opts));
+  async function doOpen(repo, { save, discard } = {}) {
+    waitScreen(repo.full + ' 여는 중…');
+    const free = await takeLock(repo.id);
+    if (!free) return lockedScreen(repo);
+    try {
+      const opened = await Drafts.open({ gh: gh(), store, repo, login: me.login, schema: SCHEMA, ask: askWhich, discard });
+      if (!opened) return await free(), chooseScreen();
+      app.replaceState(opened.draft.state, opened.blobs);
+      work = opened.draft;
+      release = free;
+      local = 'saved';
+      saver.attach(work);
+      writeLast({ id: repo.id, login: me.login });
+      $('gate').hidden = true;
+      $('editor').hidden = false;
+      $('type-switch').hidden = false;
+      renderBar();
+      app.render();
+      // 공간이 모자랄 때 초안을 먼저 지우지 말아 달라고 브라우저에 부탁합니다. 거절될 수 있습니다.
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+      if (save) setTimeout(saveFlow); // 여는 일을 마친 다음에
+      else if (opened.broken) app.toast('GitHub 의 portfolio.json 을 읽을 수 없어, 이 컴퓨터의 초안으로 이어 씁니다.');
+      else if (opened.lost) app.toast(`그림 ${opened.lost}장을 찾지 못했습니다. 다시 넣어 주세요.`);
+      else if (opened.from === 'local' && work.dirty) app.toast('GitHub 에 저장하지 않은 내용이 있습니다. 이어서 씁니다.');
+      else app.toast(opened.from === 'blank' ? '아직 저장한 포트폴리오가 없는 저장소입니다. 새로 씁니다.' : '이어서 씁니다.');
+    } catch (e) {
+      await free();
+      work = null;
+      release = null;
+      if (e.status === 401) return expired();
+      return chooseScreen({ notice: repo.full + ' 을(를) 열지 못했습니다. ' + explain(e) });
+    }
+  }
+  const askWhich = ({ draft, date }) =>
+    modal(
+      '어느 쪽으로 이어 쓸까요?',
+      () => [
+        el('p', {}, '이 컴퓨터에 GitHub 에 저장하지 않은 초안이 있고, 그 사이에 GitHub 의 포트폴리오도 바뀌었습니다.'),
+        el('ul', {}, el('li', {}, '이 컴퓨터의 초안: ', draft.updatedAt ? when(draft.updatedAt) + ' 에 고침' : '고친 시각을 모름'), el('li', {}, 'GitHub: ', date ? when(Date.parse(date)) + ' 에 마지막 커밋' : '커밋 시각을 모름')),
+        el('p', { class: 'hint' }, 'GitHub 의 내용을 고르면 이 컴퓨터의 초안은 사라집니다. 초안을 고르면 다음에 저장할 때 GitHub 의 내용을 덮어씁니다.'),
+      ],
+      [
+        { key: 'local', label: '이 컴퓨터의 초안', primary: true },
+        { key: 'remote', label: 'GitHub 의 내용' },
+        { key: null, label: '취소' },
+      ]
+    );
+
+  // 연 저장소를 닫습니다. 이 컴퓨터에 쓰지 못한 변경이 있으면 닫지 않습니다.
+  async function closeRepo(drop) {
+    if (!work) return true;
+    if (!drop && !(await saver.flush()) && work.dirty) {
+      const sure = await modal('이 컴퓨터에 저장하지 못한 변경이 있습니다', () => [el('p', {}, '컴퓨터의 남은 공간이 부족할 수 있습니다. 취소하고 GitHub 에 먼저 저장하면 잃지 않습니다.')], [{ key: null, label: '취소', primary: true }, { key: true, label: '변경을 버리고 닫기', danger: true }]);
+      if (!sure) return false;
+      drop = true;
+    }
+    await saver.detach(drop);
+    work = null;
+    if (release) await release();
+    release = null;
+    app.replaceState(app.blank(), new Map());
+    return true;
+  }
+  const switchRepo = async () => !working() && (await closeRepo()) && (signedIn() ? enter({ choose: true }) : loginScreen());
 
   // ---------- 위쪽 막대 ----------
-  function statusText() {
+  const localText = () => ({ saving: '이 컴퓨터에 저장 중…', saved: '이 컴퓨터에 저장됨', error: '이 컴퓨터에 저장하지 못함 · 바로 GitHub 에 저장해 주세요' })[local];
+  function hubText() {
     if (busy) return busy;
-    if (!link) return '';
-    if (!signedIn()) return '로그인하면 이어서 저장할 수 있습니다';
-    if (link.dirty) return '저장하지 않은 변경이 있습니다';
-    if (link.savedAt) return '저장됨 ' + new Date(link.savedAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
-    return '저장소와 같습니다';
+    if (!signedIn()) return '로그인이 끝남 · 저장할 때 다시 로그인합니다';
+    if (work.dirty) return 'GitHub 에 올리지 않은 변경 있음';
+    if (work.savedAt) return 'GitHub 에 저장됨 · ' + when(work.savedAt);
+    return work.known['portfolio.json'] ? 'GitHub 과 같음' : '아직 GitHub 에 저장하지 않음';
   }
-  const loginButton = () =>
-    Auth.mode() === 'server'
-      ? el('button', { type: 'button', class: 'btn primary', onclick: () => Auth.login() }, 'GitHub 으로 로그인')
-      : el('button', { type: 'button', class: 'btn', onclick: devToken }, '개발용 토큰 넣기');
-  const saveButton = () => el('button', { type: 'button', class: 'btn primary', disabled: !!busy, onclick: saveFlow }, 'GitHub 에 저장');
-  const chooseButton = (primary) => el('button', { type: 'button', class: 'btn' + (primary ? ' primary' : ''), disabled: !!busy, onclick: openChooser }, '저장소 고르기');
-
+  // 글자만 바뀔 때는 버튼을 다시 만들지 않습니다. 누르는 중인 버튼이 사라지면 클릭이 먹지 않습니다.
   function renderBar() {
-    const bar = document.getElementById('cloud');
-    if (!bar || !app) return;
-    bar.replaceChildren();
-    if (!available()) return;
-    const zip = document.getElementById('zip-btn');
-    if (zip) zip.classList.remove('primary');
-    const status = el('span', { class: 'cloud-status' + (link && link.dirty && !busy ? ' dirty' : ''), role: 'status' }, statusText());
-    if (!signedIn()) return bar.append(link ? status : '', loginButton());
-    if (!link) return bar.append(status, chooseButton(true), el('button', { type: 'button', class: 'btn', onclick: logoutFlow }, '로그아웃'));
-    bar.append(
-      status,
-      el('button', { type: 'button', class: 'btn repo-chip', title: '저장소 바꾸기', disabled: !!busy, onclick: openChooser }, link.repo),
-      saveButton(),
-      el('button', { type: 'button', class: 'btn', disabled: !!busy, onclick: logoutFlow }, '로그아웃')
-    );
+    if (!app) return;
+    const bar = $('cloud');
+    const editing = !!work && !$('editor').hidden;
+    const shape = JSON.stringify([editing && work.repo, me && me.login, working()]);
+    if (bar.dataset.shape !== shape) {
+      bar.dataset.shape = shape;
+      const user = me && el('span', { class: 'cloud-user' }, '@' + me.login);
+      const out = me && el('button', { type: 'button', class: 'btn', disabled: working(), onclick: logoutFlow }, '로그아웃');
+      const parts = editing
+        ? [
+            el('span', { class: 'cloud-status', id: 'local-status' }),
+            el('span', { class: 'cloud-status', id: 'hub-status', role: 'status' }),
+            user,
+            el('button', { type: 'button', class: 'btn repo-chip', title: '저장소 바꾸기', disabled: working(), onclick: switchRepo }, work.repo),
+            el('button', { type: 'button', class: 'btn primary', disabled: working(), onclick: saveFlow }, 'GitHub 에 저장'),
+            out,
+          ]
+        : [user, out];
+      bar.replaceChildren(...parts.filter(Boolean));
+    }
+    if (!editing) return;
+    const set = (node, text, cls) => {
+      if (node.textContent !== text) node.textContent = text;
+      node.className = 'cloud-status' + cls;
+    };
+    set($('local-status'), localText(), local === 'error' ? ' error' : '');
+    set($('hub-status'), hubText(), !busy && (work.dirty || !signedIn()) ? ' dirty' : '');
   }
 
   // 「저장하기」 화면에 들어가는 부분
-  function exportSection() {
-    if (!signedIn()) return el('div', { class: 'cloud-box' }, el('p', {}, 'GitHub 으로 로그인하면 내 저장소에 바로 저장할 수 있습니다.'), el('div', { class: 'row' }, loginButton()));
-    if (!link) return el('div', { class: 'cloud-box' }, el('p', {}, '포트폴리오를 올릴 저장소를 고릅니다.'), el('div', { class: 'row' }, chooseButton(true)));
-    return el(
+  const exportSection = () =>
+    work &&
+    el(
       'div',
       { class: 'cloud-box' },
-      el('p', {}, '연결된 저장소: ', el('a', { href: 'https://github.com/' + link.repo, target: '_blank', rel: 'noopener noreferrer' }, link.repo), ' · ', statusText()),
-      el('div', { class: 'row' }, saveButton(), chooseButton(false)),
-      el('p', { class: 'hint' }, '저장할 때마다 커밋 하나가 올라갑니다. 저장하기 전까지 쓴 내용은 이 브라우저에만 있습니다.')
+      el('p', {}, '연 저장소: ', outLink('https://github.com/' + work.repo, work.repo)),
+      el('div', { class: 'row' }, el('button', { type: 'button', class: 'btn primary', onclick: saveFlow }, 'GitHub 에 저장'), el('button', { type: 'button', class: 'btn', onclick: switchRepo }, '저장소 바꾸기'), el('button', { type: 'button', class: 'btn', onclick: discardFlow }, 'GitHub 의 내용으로 되돌리기')),
+      el('p', { class: 'hint' }, '저장할 때마다 커밋 하나가 올라갑니다. 커밋에는 이메일 대신 GitHub 의 비공개용 주소가 남습니다.')
     );
+
+  // 이 컴퓨터에서 고친 것을 버리고, GitHub 에 마지막으로 저장한 내용을 다시 불러옵니다.
+  async function discardFlow() {
+    if (working() || !work) return false;
+    if (!signedIn()) return app.toast('로그인이 끝났습니다. 「GitHub 에 저장」을 눌러 다시 로그인해 주세요.'), false;
+    const repo = repos.repos.find((r) => r.id === work.id);
+    const sure = await modal('이 컴퓨터의 초안을 버릴까요?', () => [el('p', {}, 'GitHub 의 내용을 불러옵니다. GitHub 에 저장하지 않은 변경은 사라집니다. 저장한 포트폴리오가 없으면 빈 상태가 됩니다.')], [{ key: true, label: '버리고 불러오기', danger: true }, { key: null, label: '취소' }]);
+    if (sure && repo && work && (await closeRepo())) await openRepo(repo, { discard: true });
+    return false;
   }
 
   // ---------- 로그인 · 로그아웃 ----------
@@ -122,300 +388,203 @@
       () => [
         el('p', {}, '로그인 서버 없이 내 컴퓨터에서 시험할 때 씁니다. 시험용 저장소 하나에만 Contents 읽기·쓰기 권한을 준 fine-grained 토큰을 넣습니다.'),
         (input = el('input', { type: 'password', 'aria-label': '토큰', autocomplete: 'off', placeholder: 'github_pat_…' })),
-        el('p', { class: 'hint' }, '토큰은 이 탭에만 두고, 탭을 닫으면 사라집니다.'),
       ],
       [{ key: true, label: '넣기', primary: true }, { key: null, label: '취소' }]
     );
-    if (!ok || !input.value.trim()) return;
+    if (!ok || !input.value.trim()) return false;
     Auth.setDevToken(input.value);
-    refresh();
-    resume(null);
+    return true;
+  }
+
+  // 쓰는 중에 로그인이 끝났을 때. 초안은 이 컴퓨터에 있으므로, 로그인하고 돌아오면 저장 창을 다시 엽니다.
+  async function relogin() {
+    Auth.logout();
+    renderBar();
+    const ok = await modal('다시 로그인해 주세요', () => [el('p', {}, '로그인이 끝났습니다. 쓴 내용은 이 컴퓨터에 저장되어 있습니다. 다시 로그인하면 저장 창이 열립니다.')], [{ key: true, label: '다시 로그인', primary: true }, { key: null, label: '나중에' }]);
+    if (!ok) return false;
+    if (!(await saver.flush())) return app.toast('이 컴퓨터에 저장하지 못한 변경이 있어 화면을 옮길 수 없습니다. 잠시 뒤에 다시 해 주세요.'), false;
+    if (Auth.mode() === 'dev') {
+      if (!(await devToken())) return false;
+      const user = await gh().user().catch(() => null);
+      if (user) me = { id: user.id, login: user.login };
+      renderBar();
+      return user ? doSave() : false;
+    }
+    await Auth.login({ saveTo: work.id });
+    return false;
   }
 
   async function logoutFlow() {
-    if (link && link.dirty) {
-      const a = await modal('저장하지 않은 내용이 있습니다', () => [el('p', {}, '로그아웃하면 이 브라우저에 남은 내용을 지웁니다. 저장하지 않은 내용은 사라집니다.')], [
-        { key: 'save', label: 'GitHub 에 저장', primary: true },
-        { key: 'drop', label: '저장하지 않고 로그아웃', danger: true },
-        { key: null, label: '취소' },
-      ]);
-      if (a === 'save') return saveFlow();
-      if (a !== 'drop') return;
-    }
-    const linked = !!link;
+    if (working()) return;
+    const dirty = !!work && work.dirty;
+    let wipe;
+    const answer = await modal(
+      '로그아웃',
+      () => [
+        dirty && el('div', { class: 'notice' }, 'GitHub 에 저장하지 않은 변경이 있습니다.'),
+        el('p', {}, '초안은 이 컴퓨터에 남고, 다시 로그인하면 이어서 쓸 수 있습니다.'),
+        el('div', { class: 'sub check' }, (wipe = el('input', { id: 'wipe-drafts', type: 'checkbox' })), el('label', { for: 'wipe-drafts' }, '이 컴퓨터에 있는 내 초안도 모두 지우기')),
+        el('p', { class: 'hint' }, '학원이나 가족과 함께 쓰는 컴퓨터라면 초안도 지우고, ', outLink('https://github.com/logout', 'github.com 에서도 로그아웃'), '합니다. GitHub 에 저장하지 않은 초안은 되돌릴 수 없습니다.'),
+      ],
+      [{ key: 'out', label: '로그아웃', primary: !dirty }, dirty && { key: 'save', label: '먼저 GitHub 에 저장', primary: true }, { key: null, label: '취소' }].filter(Boolean)
+    );
+    if (answer === 'save') return (await saveFlow()) && logoutFlow();
+    if (answer !== 'out') return;
+    const drop = wipe.checked;
+    if (!(await closeRepo(drop))) return;
+    const login = me && me.login;
+    let left = false; // 지우기로 했는데 남은 초안이 있는지
+    if (drop) await wipeDrafts(login).catch(() => (left = true));
     Auth.logout();
-    login = null;
-    link = null;
-    writeLink();
-    if (linked) await app.clearAll();
-    refresh();
-    app.toast(linked ? '로그아웃했습니다. 이 브라우저에 남은 내용도 지웠습니다.' : '로그아웃했습니다.');
+    me = null;
+    if (channel) channel.postMessage({ type: 'logout', login, drop });
+    loginScreen(left && '로그아웃했지만 이 컴퓨터의 초안을 지우지 못했습니다. 브라우저 설정에서 이 사이트의 데이터를 지워 주세요.');
+    if (!left) app.toast(drop ? '로그아웃했습니다. 이 컴퓨터의 초안도 지웠습니다.' : '로그아웃했습니다.');
+  }
+  async function wipeDrafts(login) {
+    for (const d of await store.list()) if (d.login === login) await store.remove(d.id);
+    writeLast(null);
+  }
+  // 다른 탭에서 로그아웃하면 이 탭도 로그아웃합니다.
+  async function followLogout({ login, drop }) {
+    if (me ? me.login !== login : !opening) return;
+    document.querySelectorAll('dialog').forEach((d) => d.close());
+    if (working() || saving) return void (laterLogout = { login, drop });
+    const id = work && work.id;
+    if (!(await closeRepo(drop))) return;
+    if (drop && id) await store.remove(id).catch(() => {});
+    if (drop) writeLast(null);
+    Auth.logout();
+    me = null;
+    loginScreen('다른 탭에서 로그아웃했습니다.');
   }
 
-  // 로그인한 뒤(또는 로그인한 채로 화면을 다시 열었을 때) 이어 가기
-  async function resume(back) {
-    if (!signedIn()) return;
-    setBusy('GitHub 에서 확인하는 중…');
-    try {
-      login = (await gh().user()).login;
-      if (link && link.login && link.login !== login) {
-        // 다른 사람이 쓰다 남긴 내용입니다.
-        link = null;
-        writeLink();
-        await app.clearAll();
-      }
-      if (link && !(back && back.returned)) {
-        const snap = await gh().snapshot(link.repo, link.branch);
-        const remote = snap.tree['portfolio.json'] || null;
-        if (remote !== (link.known['portfolio.json'] || null) && !link.dirty && remote) {
-          setBusy(null);
-          return await linkRepo(link.repo);
-        }
-        link.login = login;
-        writeLink();
-      }
-    } catch (e) {
-      setBusy(null);
-      if (e.status === 404 && link) {
-        link = null;
-        writeLink();
-        app.toast('연결했던 저장소를 열 수 없습니다. 저장소를 다시 골라 주세요.');
-        return openChooser();
-      }
-      return fail(e);
-    }
-    setBusy(null);
-    app.render();
-    if (!link || (back && back.returned)) openChooser();
-  }
-
-  // ---------- 저장소 고르기 ----------
-  async function openChooser() {
-    if (!signedIn()) return;
-    setBusy('저장소 목록을 읽는 중…');
-    let data;
-    try {
-      data = await gh().repos();
-    } catch (e) {
-      setBusy(null);
-      return fail(e);
-    }
-    setBusy(null);
-    const list = data.repos.filter((r) => r.canPush);
-    const install = Auth.installUrl();
-    let manual;
-    const picked = await modal('저장소 고르기', (close) => [
-      list.length
-        ? el(
-            'ul',
-            { class: 'repo-list' },
-            list.map((r) => el('li', {}, el('button', { type: 'button', onclick: () => close(r.full) }, el('span', { class: 'repo-name' }, r.full), r.private && el('span', { class: 'to' }, '비공개'), link && link.repo === r.full && el('span', { class: 'to' }, '지금 연결됨'))))
-          )
-        : el('p', {}, data.viaApp ? '아직 앱을 설치한 저장소가 없습니다. 아래에서 포트폴리오 저장소에 앱을 설치합니다.' : '쓸 수 있는 저장소가 없습니다.'),
-      data.viaApp &&
-        install &&
-        el(
-          'div',
-          { class: 'cloud-box' },
-          el('p', { class: 'hint' }, list.length ? '목록에 없는 저장소는 앱을 그 저장소에 설치하면 나옵니다.' : '설치 화면에서 「Only select repositories」를 고르고 포트폴리오 저장소 하나만 선택합니다.'),
-          el('a', { class: 'btn', href: install }, '저장소에 앱 설치하기')
-        ),
-      !data.viaApp &&
-        el(
-          'div',
-          { class: 'cloud-box' },
-          el('label', { for: 'manual-repo', class: 'hint' }, '목록에 없으면 직접 적습니다 (아이디/저장소)'),
-          el('div', { class: 'row' }, (manual = el('input', { id: 'manual-repo', type: 'text', placeholder: 'my-id/my-project' })), el('button', { type: 'button', class: 'btn', onclick: () => /^[\w.-]+\/[\w.-]+$/.test(manual.value.trim()) && close(manual.value.trim()) }, '열기'))
-        ),
-      el(
-        'p',
-        { class: 'hint' },
-        '아직 저장소가 없으면 템플릿으로 먼저 만듭니다: ',
-        Object.entries(TEMPLATES).flatMap(([name, href], i) => [i ? ' · ' : '', el('a', { href, target: '_blank', rel: 'noopener noreferrer' }, name + ' 템플릿')])
-      ),
-    ]);
-    if (picked) await linkRepo(picked);
-  }
-
-  async function linkRepo(full) {
-    setBusy('저장소를 읽는 중…');
-    try {
-      const repo = await gh().repo(full);
-      if (!repo.canPush) return app.toast('이 저장소에 쓸 권한이 없습니다.');
-      const loaded = await Sync.load(gh(), full, repo.branch);
-      // 이 브라우저의 내용이 지켜야 할 것인지: 로그인 전에 쓴 초안이거나, 아직 저장하지 않은 변경
-      const other = !!link && link.repo !== full;
-      const localWork = app.hasAny() && (!link || link.dirty);
-      let useRemote = !!loaded.state;
-      let startBlank = false;
-      if (!loaded.state && other && app.hasAny()) {
-        // 다른 저장소의 포트폴리오가 열려 있습니다. 그대로 두면 다음 저장 때 이 저장소에 올라갑니다.
-        if (!link.dirty) startBlank = true;
-        else {
-          const a = await modal(
-            '다른 저장소에서 쓰던 내용이 있습니다',
-            () => [el('p', {}, el('strong', {}, link.repo), ' 에 저장하지 않은 내용이 이 브라우저에 남아 있습니다. ', el('strong', {}, full), ' 에는 아직 저장한 포트폴리오가 없습니다.')],
-            [
-              { key: 'blank', label: '빈 상태로 시작', primary: true },
-              { key: 'carry', label: '쓰던 내용을 이 저장소로 가져오기' },
-              { key: null, label: '취소' },
-            ]
-          );
-          if (!a) return;
-          startBlank = a === 'blank';
-        }
-      }
-      if (loaded.state && localWork) {
-        const a = await modal(
-          '저장소에 저장된 포트폴리오가 있습니다',
-          () => [
-            el('p', {}, '이 브라우저에도 쓰던 내용이 있습니다. 어느 쪽으로 이어서 쓸지 고릅니다.'),
-            el('p', { class: 'hint' }, '「저장소 내용 불러오기」를 고르면 이 브라우저에서 쓰던 내용은 사라집니다. 「지금 쓰던 내용 유지」를 고르면 다음에 저장할 때 저장소의 내용을 덮어씁니다.'),
-          ],
-          [
-            { key: 'remote', label: '저장소 내용 불러오기', primary: true },
-            { key: 'local', label: '지금 쓰던 내용 유지' },
-            { key: null, label: '취소' },
-          ]
-        );
-        if (!a) return;
-        useRemote = a === 'remote';
-      }
-      if (useRemote) await app.applyState(loaded.state, loaded.images);
-      else if (startBlank) await app.clearAll();
-      link = { repo: full, branch: repo.branch, known: loaded.known, dirty: !useRemote && app.hasAny(), savedAt: null, login };
-      writeLink();
-      if (useRemote) app.toast(loaded.lost ? `저장소에서 불러왔습니다. 그림 ${loaded.lost}장은 저장소에 없어 다시 넣어야 합니다.` : '저장소에서 불러왔습니다.');
-      else if (!loaded.state) app.toast('연결했습니다. 이 저장소에는 아직 저장한 포트폴리오가 없습니다.');
-      else app.toast('연결했습니다.');
-    } catch (e) {
-      fail(e);
-    } finally {
-      busy = null;
-      refresh();
-    }
-  }
-
-  // ---------- 저장 ----------
+  // ---------- GitHub 에 저장 ----------
+  // 저장했거나 올릴 것이 없으면 true.
   async function saveFlow() {
-    if (busy || !link) return;
-    if (!signedIn()) return fail({ status: 401 });
-    const state = app.getState();
+    if (working() || saving || !work) return false;
+    saving = true;
+    try {
+      return await doSave();
+    } finally {
+      saving = false;
+      settleLogout();
+    }
+  }
+  async function doSave() {
+    if (!signedIn()) return relogin();
+    const target = work;
+    const fail = (e) => {
+      setBusy(null);
+      if (e.status === 401) return relogin();
+      app.toast(explain(e) + ' 쓴 내용은 이 컴퓨터에 남아 있습니다.');
+      return false;
+    };
+    // 저장을 누른 순간의 내용을 올립니다. 올리는 사이에 고친 것은 다음에 올라갑니다.
+    const state = Clean.compact(Clean.clean(app.getState(), SCHEMA));
     const startedAt = edits;
+    const settle = (known, savedAt) => {
+      target.known = known;
+      target.dirty = edits !== startedAt;
+      if (savedAt) target.savedAt = savedAt;
+      saver.mark();
+      saver.flush();
+    };
     setBusy('바뀐 내용을 확인하는 중…');
     let prep;
     try {
-      prep = await Sync.prepare(gh(), { full: link.repo, branch: link.branch, state, getImage: app.imageBytes, known: link.known });
+      prep = await Sync.prepare(gh(), { full: target.repo, branch: target.branch, state, getImage: app.imageBytes, known: target.known, imageType: Clean.imageType });
     } catch (e) {
-      setBusy(null);
       return fail(e);
     }
-    setBusy(null);
     const s = prep.summary;
+    const lost = prep.built.missing.length;
     if (!s.added.length && !s.changed.length && !s.deleted.length && !prep.leftovers.length) {
-      link.known = Sync.inArea(prep.snap.tree);
-      link.dirty = edits !== startedAt;
-      writeLink();
-      refresh();
-      return app.toast('저장소와 같은 내용입니다. 올릴 것이 없습니다.');
+      settle(Sync.inArea(prep.snap.tree));
+      setBusy(null);
+      app.toast(lost ? `그림 ${lost}장을 찾지 못해 올리지 못했습니다. 그림을 다시 넣어 주세요.` : '저장소와 같은 내용입니다. 올릴 것이 없습니다.');
+      return true;
     }
+    setBusy(null);
 
     const fallback = prep.first ? 'docs: 포트폴리오 작성' : 'docs: 포트폴리오 수정';
-    let message;
-    let clean;
     const conflict = prep.conflicts.length > 0;
+    const replaces = conflict || prep.overwrites.length > 0;
+    const canReload = prep.conflicts.includes('portfolio.json') && !!prep.snap.tree['portfolio.json'];
+    let message;
+    let tidy;
     const answer = await modal(
       'GitHub 에 저장',
       () => [
-        el('p', {}, el('strong', {}, link.repo), ' 저장소의 ', el('code', {}, link.branch), ' 브랜치에 커밋 하나를 올립니다.'),
+        el('p', {}, el('strong', {}, target.repo), ' 저장소의 ', el('code', {}, target.branch), ' 브랜치에 커밋 하나를 올립니다.'),
         conflict && el('div', { class: 'notice' }, '마지막으로 불러온 뒤에 GitHub 에서 바뀐 파일이 있습니다: ' + prep.conflicts.join(', ') + '. 저장하면 이 에디터의 내용으로 덮어씁니다.'),
+        prep.overwrites.length > 0 && el('div', { class: 'notice' }, '이 에디터로 만들지 않은 파일을 덮어씁니다: ' + prep.overwrites.join(', ') + '. 남겨 둘 내용이 있으면 취소하고 에디터에 옮겨 적습니다.'),
         !String(state.name || '').trim() && el('div', { class: 'notice' }, '프로젝트 이름이 비어 있습니다.'),
-        prep.built.missing.length > 0 && el('div', { class: 'notice' }, `그림 ${prep.built.missing.length}장을 이 브라우저에서 찾지 못해 올리지 못합니다. 그림을 다시 넣어 주세요.`),
+        lost > 0 && el('div', { class: 'notice' }, `그림 ${lost}장을 이 컴퓨터와 저장소에서 찾지 못해 올리지 못합니다. 취소하고 그림을 다시 넣거나 지워 주세요.`),
         el('label', { for: 'commit-msg', class: 'label' }, '커밋 메시지'),
         el('p', { class: 'hint' }, '이번에 무엇을 했는지 한 줄로 씁니다. 예: docs: 3주차 기록 추가'),
         (message = el('input', { id: 'commit-msg', type: 'text', value: fallback, maxlength: '120' })),
         fileList('새 파일', s.added),
         fileList('바뀌는 파일', s.changed),
         fileList('지우는 파일', s.deleted),
-        prep.leftovers.length > 0 &&
-          el('div', { class: 'sub check' }, (clean = el('input', { id: 'clean-template', type: 'checkbox', checked: true })), el('label', { for: 'clean-template' }, `템플릿에 들어 있던 자리 표시 파일 ${prep.leftovers.length}개도 지웁니다`)),
+        prep.leftovers.length > 0 && el('div', { class: 'sub check' }, (tidy = el('input', { id: 'clean-template', type: 'checkbox', checked: true })), el('label', { for: 'clean-template' }, `템플릿에 들어 있던 자리 표시 파일 ${prep.leftovers.length}개도 지웁니다`)),
         fileList('자리 표시 파일', prep.leftovers),
       ],
-      conflict
-        ? [
-            { key: 'save', label: '덮어쓰고 저장', primary: true },
-            { key: 'reload', label: '저장소 내용 불러오기' },
-            { key: null, label: '취소' },
-          ]
-        : [
-            { key: 'save', label: '저장', primary: true },
-            { key: null, label: '취소' },
-          ]
+      [{ key: 'save', label: replaces ? '덮어쓰고 저장' : '저장', primary: true }, canReload && { key: 'reload', label: 'GitHub 의 내용으로 바꾸기' }, { key: null, label: '취소' }].filter(Boolean)
     );
-    if (answer === 'reload') {
-      link.dirty = false;
-      return linkRepo(link.repo);
-    }
-    if (answer !== 'save') return;
+    if (work !== target) return false;
+    if (answer === 'reload') return discardFlow();
+    if (answer !== 'save') return false;
 
     setBusy('올리는 중…');
     try {
       const done = await Sync.commit(gh(), prep, {
         message: message.value.trim() || fallback,
-        removeLeftovers: !!(clean && clean.checked),
+        removeLeftovers: !!(tidy && tidy.checked),
+        author: GH.authorOf(me),
         onProgress: (n, total) => setBusy(`올리는 중… ${n}/${total}`),
       });
-      link.known = done.known;
-      link.dirty = edits !== startedAt;
-      link.savedAt = Date.now();
-      writeLink();
+      settle(done.known, Date.now());
+      setBusy(null);
       app.toast(done.unchanged ? '저장소와 같은 내용입니다. 올릴 것이 없습니다.' : '저장했습니다. 저장소에 커밋이 올라갔습니다.');
+      return true;
     } catch (e) {
-      if (e instanceof Sync.ConflictError) app.toast('확인하는 사이에 저장소가 바뀌었습니다. 다시 저장해 주세요.');
-      else fail(e);
-    } finally {
-      busy = null;
-      refresh();
+      if (!(e instanceof Sync.ConflictError)) return fail(e);
+      setBusy(null);
+      app.toast('확인하는 사이에 저장소가 바뀌었습니다. 다시 저장해 주세요.');
+      return false;
     }
   }
 
   // ---------- app.js 와 주고받는 것 ----------
-  async function init(api) {
+  function init(api) {
     app = api;
     el = api.el;
-    app.onChange(() => {
-      edits++;
-      if (link && !link.dirty) {
-        link.dirty = true;
-        writeLink();
-        renderBar();
-      }
+    if (channel) channel.onmessage = (e) => e.data && e.data.type === 'logout' && followLogout(e.data);
+    // 탭을 닫거나 다른 탭으로 옮길 때 남은 변경을 바로 씁니다.
+    document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && saver.flush());
+    window.addEventListener('pagehide', () => saver.flush());
+    // 뒤로 가기로 옛 화면이 되살아나면, 로그인과 초안이 옛것일 수 있어 새로 엽니다.
+    window.addEventListener('pageshow', (e) => e.persisted && location.reload());
+    window.addEventListener('beforeunload', (e) => {
+      if (busy || (work && local === 'error')) e.preventDefault();
     });
-    await Auth.init();
-    ready = true;
-    const back = await Auth.handleRedirect();
-    refresh();
-    if (back && back.error) app.toast(back.error);
-    if (back && back.needLogin) app.toast('앱을 설치했습니다. 이어서 「GitHub 으로 로그인」을 눌러 주세요.');
-    await resume(back);
+    return start();
   }
 
   window.PortfolioCloud = {
     init,
-    available,
     exportSection,
-    // ZIP 을 불러와 내용이 통째로 바뀌었을 때
-    contentReplaced: () => {
+    changed() {
+      if (!work) return;
       edits++;
-      if (link) ((link.dirty = true), writeLink(), renderBar());
-    },
-    // 「새로 시작」: 로그인과 연결도 함께 지웁니다.
-    forget: () => {
-      if (Auth) Auth.logout();
-      login = null;
-      link = null;
-      writeLink();
+      work.dirty = true;
+      work.updatedAt = Date.now();
+      saver.mark();
       renderBar();
     },
+    imageChanged: (id, blob) => work && saver.image(id, blob),
+    // 시험 창구(PortfolioEditor.setState)가 내용을 통째로 바꿨을 때
+    stateReplaced: (state) => work && (work.state = state),
   };
 })();

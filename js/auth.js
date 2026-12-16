@@ -1,8 +1,9 @@
-// GitHub 로그인. 토큰은 이 탭의 sessionStorage 에만 두고, 탭을 닫으면 사라집니다.
+// GitHub 로그인. 토큰은 이 탭의 sessionStorage 에만 둡니다. 탭을 닫으면 다시 로그인해야 하고, 길어도 8시간이면 끝납니다.
 (function () {
   'use strict';
   const TOKEN_KEY = 'portfolio-editor:token';
   const PENDING_KEY = 'portfolio-editor:oauth';
+  const AFTER_KEY = 'portfolio-editor:after'; // 로그인하고 돌아와서 저장 창을 열 저장소의 번호
   let config = null; // { clientId, appSlug } — 서버 함수가 있을 때만
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
@@ -22,12 +23,12 @@
       const data = res.ok ? await res.json() : null;
       if (data && data.clientId) config = { clientId: data.clientId, appSlug: data.appSlug || '' };
     } catch (e) {
-      /* 서버 함수가 없는 곳(정적 서버)에서는 로그인 버튼을 내지 않습니다 */
+      /* 로그인 서버에 닿지 않으면 mode() 가 none 입니다 */
     }
     return mode();
   }
 
-  // 'server': 로그인 가능, 'dev': 내 컴퓨터에서 토큰을 붙여 넣어 시험, 'none': ZIP 만 사용
+  // 'server': 로그인 가능, 'dev': 내 컴퓨터에서 토큰을 붙여 넣어 시험, 'none': 로그인 서버를 쓸 수 없음
   const mode = () => (config ? 'server' : local ? 'dev' : 'none');
 
   function token() {
@@ -43,17 +44,20 @@
   const logout = () => (sessionStorage.removeItem(TOKEN_KEY), sessionStorage.removeItem(PENDING_KEY));
   const redirectUri = () => location.origin + '/';
 
-  async function login() {
+  // saveTo: 돌아와서 저장 창을 열 저장소의 번호, pickAccount: GitHub 의 계정 고르기 화면을 띄울지
+  async function login({ saveTo, pickAccount } = {}) {
     const state = random(16);
     const verifier = random(32);
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
     sessionStorage.setItem(PENDING_KEY, JSON.stringify({ state, verifier }));
     const q = new URLSearchParams({ client_id: config.clientId, redirect_uri: redirectUri(), state, code_challenge: b64url(digest), code_challenge_method: 'S256' });
+    if (pickAccount) q.set('prompt', 'select_account');
+    saveTo ? sessionStorage.setItem(AFTER_KEY, saveTo) : sessionStorage.removeItem(AFTER_KEY);
     location.assign('https://github.com/login/oauth/authorize?' + q);
   }
 
   // GitHub 에서 돌아온 주소(?code=…&state=…)를 처리합니다.
-  // 돌려주는 값: null(돌아온 것이 아님) · { ok } · { returned }(앱 설치만 하고 돌아옴) · { error }
+  // 돌려주는 값: null(돌아온 것이 아님) · { ok } · { installed, requested }(앱 설치 화면에서 돌아옴) · { error }
   async function handleRedirect() {
     const q = new URLSearchParams(location.search);
     if (!['code', 'error', 'setup_action', 'installation_id'].some((k) => q.has(k))) return null;
@@ -75,7 +79,9 @@
       }
     }
     // 앱 설치 화면에서 돌아온 경우: 이미 로그인되어 있으면 저장소 목록만 다시 읽으면 됩니다.
-    return token() ? { returned: true } : { needLogin: true };
+    // 조직 저장소는 관리자가 승인해야 설치됩니다(setup_action=request).
+    if (q.has('setup_action') || q.has('installation_id')) return { installed: true, requested: q.get('setup_action') === 'request' };
+    return { error: '로그인을 마치지 못했습니다. 다시 로그인해 주세요.' };
   }
 
   window.PortfolioAuth = {
@@ -85,6 +91,12 @@
     login,
     logout,
     handleRedirect,
+    // 로그인하기 전에 저장하려던 저장소의 번호를 한 번만 꺼냅니다.
+    takeSaveTo: () => {
+      const v = sessionStorage.getItem(AFTER_KEY);
+      sessionStorage.removeItem(AFTER_KEY);
+      return v;
+    },
     setDevToken: (value) => store(String(value).trim(), null),
     installUrl: () => (config && config.appSlug ? 'https://github.com/apps/' + config.appSlug + '/installations/new' : null),
   };

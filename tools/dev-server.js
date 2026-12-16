@@ -1,4 +1,4 @@
-// 내 컴퓨터에서 여는 개발 서버. 정적 파일과 api/auth.js 를 함께 띄웁니다.
+// 내 컴퓨터에서 여는 개발 서버. 정적 파일과 api/auth.js 를 함께 띄웁니다. 다른 컴퓨터에서는 열 수 없습니다.
 // 실행: node tools/dev-server.js [포트]   (기본 3000)
 // .env.local 이 있으면 읽습니다. 없으면 /api/auth 가 500 을 돌려주고, 화면은 개발용 토큰 입력으로 바뀝니다.
 const http = require('http');
@@ -28,8 +28,14 @@ try {
 
 http
   .createServer((req, res) => {
-    const url = new URL(req.url, 'http://localhost');
-    if (url.pathname === '/api/auth') return auth(req, res);
+    const fail = (status) => ((res.statusCode = status), res.end('Error'));
+    let url;
+    try {
+      url = new URL(req.url, 'http://localhost');
+    } catch (e) {
+      return fail(400);
+    }
+    if (url.pathname === '/api/auth') return auth(req, res).catch((e) => (console.error(e), fail(500)));
     const file = path.join(root, path.normalize(url.pathname === '/' ? '/index.html' : url.pathname));
     const open = ['/index.html', '/css/', '/js/'].some((p) => ('/' + path.relative(root, file)).startsWith(p));
     if (!file.startsWith(root) || !open || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
@@ -41,4 +47,4 @@ http
     res.setHeader('Cache-Control', 'no-store');
     fs.createReadStream(file).pipe(res);
   })
-  .listen(port, () => console.log('http://localhost:' + port));
+  .listen(port, '127.0.0.1', () => console.log('http://localhost:' + port));

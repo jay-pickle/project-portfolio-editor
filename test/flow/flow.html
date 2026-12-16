@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>화면 흐름 시험</title>
+<style>
+  body { font: 14px/1.6 sans-serif; margin: 16px; }
+  iframe { width: 1200px; height: 700px; border: 1px solid #ccc; margin: 8px 0; display: block; }
+  .bad { color: #b42318; font-weight: 600; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1 id="result">시험하는 중…</h1>
+<ol id="log"></ol>
+<iframe id="a"></iframe>
+<iframe id="b"></iframe>
+<script>
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const control = (c) => fetch('/fake/control', { method: 'POST', body: JSON.stringify(c || {}) }).then((r) => r.json());
+let checks = 0;
+const ok = (cond, msg) => { if (!cond) throw new Error(msg); checks++; };
+const eq = (a, b, msg) => ok(JSON.stringify(a) === JSON.stringify(b), (msg || '') + '\n  나온 값: ' + JSON.stringify(a) + '\n  바란 값: ' + JSON.stringify(b));
+
+class Tab {
+  constructor(id) { this.f = document.getElementById(id); }
+  get d() { return this.f.contentDocument; }
+  get w() { return this.f.contentWindow; }
+  async until(what, fn, ms = 6000) {
+    for (const end = Date.now() + ms; Date.now() < end; await wait(25)) {
+      try { const v = fn(this.d, this.w); if (v) return v; } catch (e) { /* 화면이 바뀌는 중 */ }
+    }
+    throw new Error('기다려도 나오지 않음: ' + what + '\n  화면: ' + (this.d.body ? this.d.body.innerText.replace(/\s+/g, ' ').slice(0, 400) : ''));
+  }
+  async open() {
+    const old = this.d;
+    this.f.src = '/?' + Math.random();
+    await this.until('새 화면', (d, w) => d !== old && d.readyState === 'complete' && w.PortfolioEditor);
+  }
+  close() { this.f.src = 'about:blank'; return wait(150); }
+  title(text) { return this.until('제목 ' + text, (d) => !d.querySelector('#gate').hidden && d.querySelector('#gate h1').textContent.includes(text)); }
+  editor() { return this.until('편집 화면', (d) => !d.querySelector('#editor').hidden); }
+  buttons(d) { const top = [...d.querySelectorAll('dialog')].pop(); return [...(top || d).querySelectorAll('button, a.btn')].filter((b) => !b.disabled && b.offsetParent !== null); }
+  async click(text) { (await this.until('버튼 ' + text, (d) => this.buttons(d).find((b) => b.textContent.trim() === text || b.textContent.trim().startsWith(text + '비공개')))).click(); }
+  dialog(text) { return this.until('대화 상자 ' + text, (d) => { const x = [...d.querySelectorAll('dialog')].pop(); return x && x.innerText.includes(text) && x; }); }
+  noDialog() { return this.until('대화 상자 닫힘', (d) => !d.querySelector('dialog')); }
+  async type(label, value) {
+    const node = await this.until('칸 ' + label, (d) => [...d.querySelectorAll('#form label')].find((l) => l.textContent.startsWith(label)));
+    const input = this.d.getElementById(node.htmlFor);
+    input.value = value;
+    input.dispatchEvent(new this.w.Event('input', { bubbles: true }));
+  }
+  async picture(color) {
+    const c = this.d.createElement('canvas');
+    c.width = c.height = 8;
+    const x = c.getContext('2d'); x.fillStyle = color; x.fillRect(0, 0, 8, 8);
+    const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+    const dt = new this.w.DataTransfer();
+    dt.items.add(new this.w.File([blob], 'a.png', { type: 'image/png' }));
+    const input = this.d.querySelector('#form input[type=file]');
+    input.files = dt.files;
+    input.dispatchEvent(new this.w.Event('change', { bubbles: true }));
+    await this.until('그림', (d) => d.querySelector('#form .image-box img'));
+  }
+  saved() { return this.until('이 컴퓨터에 저장됨', (d) => d.querySelector('#local-status').textContent === '이 컴퓨터에 저장됨'); }
+  hub(text) { return this.until('GitHub 상태 ' + text, (d) => d.querySelector('#hub-status').textContent.includes(text)); }
+  name() { return this.w.PortfolioEditor.getState().name || ''; }
+  async login() { await this.title('GitHub 으로 로그인해'); await this.click('GitHub 으로 로그인'); }
+  async save() { await this.click('GitHub 에 저장'); await this.dialog('커밋 하나를 올립니다'); }
+}
+const A = new Tab('a');
+const B = new Tab('b');
+const idb = (fn) => new Promise((res, rej) => { const q = indexedDB.open('portfolio-editor-drafts', 1); q.onerror = () => rej(q.error); q.onupgradeneeded = () => (q.result.createObjectStore('drafts', { keyPath: 'id' }), q.result.createObjectStore('images')); q.onsuccess = () => { const t = q.result.transaction(['drafts', 'images'], 'readwrite'); let v; fn(t, (x) => (v = x)); t.oncomplete = () => (q.result.close(), res(v)); }; });
+const drafts = () => idb((t, done) => (t.objectStore('drafts').getAll().onsuccess = (e) => done(e.target.result)));
+const imageKeys = () => idb((t, done) => (t.objectStore('images').getAllKeys().onsuccess = (e) => done(e.target.result)));
+
+const CASES = {
+  async '로그인하고 저장소를 열어야 편집 화면이 열린다'() {
+    await A.open();
+    await A.title('GitHub 으로 로그인해');
+    ok(A.d.querySelector('#editor').hidden && A.d.querySelector('#editor').offsetParent === null, '로그인 전에 편집 화면이 보임');
+    await A.login();
+    await A.title('포트폴리오 저장소를 고릅니다');
+    ok(A.d.querySelector('#editor').hidden, '저장소를 고르기 전에 편집 화면이 보임');
+    ok(!A.d.querySelector('#gate').innerText.includes('bob/'), '남의 저장소가 보임');
+    ok(A.d.querySelector('#cloud').innerText.includes('@alice'), '계정 이름이 보이지 않음');
+    await A.click('alice/p1');
+    await A.editor();
+  },
+  async '쓴 글과 그림이 자동저장되고, 다시 열면 이어진다'() {
+    await A.type('프로젝트 이름', 'ONE');
+    await A.type('한 줄 소개', 'line');
+    await A.picture('red');
+    await A.saved();
+    await A.hub('올리지 않은 변경');
+    await A.open();
+    await A.editor();
+    eq([A.name(), A.d.querySelectorAll('#form .image-box img').length], ['ONE', 1]);
+    await A.hub('올리지 않은 변경');
+  },
+  async '저장하면 커밋 하나가 올라가고 이메일은 드러나지 않는다'() {
+    const before = (await control()).repos['alice/p1'].commits;
+    await A.save();
+    await A.click('저장');
+    await A.hub('GitHub 에 저장됨');
+    const r = (await control()).repos['alice/p1'];
+    eq([r.commits, r.author, !!r.files['docs/images/demo.png'], r.files['src/main.js']], [before + 1, { name: 'alice', email: '11+alice@users.noreply.github.com' }, true, 4]);
+    await A.click('GitHub 에 저장');
+    await A.until('올릴 것이 없음', (d) => d.querySelector('#toast').textContent.includes('올릴 것이 없습니다'));
+    eq((await control()).repos['alice/p1'].commits, before + 1);
+  },
+  async '화면을 둘러보기만 하면 올릴 것이 생기지 않는다'() {
+    for (const b of [...A.d.querySelectorAll('#nav button')]) b.click();
+    await A.open();
+    await A.editor();
+    for (const b of [...A.d.querySelectorAll('#nav button')]) b.click();
+    const before = (await control()).repos['alice/p1'].commits;
+    await A.click('GitHub 에 저장');
+    await A.until('올릴 것이 없음', (d) => d.querySelector('#toast').textContent.includes('올릴 것이 없습니다'));
+    eq((await control()).repos['alice/p1'].commits, before);
+    A.d.querySelector('#nav button').click();
+  },
+  async '두 탭: 같은 저장소는 막고, 다른 저장소는 서로 건드리지 않는다'() {
+    await B.open();
+    await B.title('다른 탭에서 열려 있습니다');
+    await B.click('다른 저장소 고르기');
+    await B.click('alice/p2');
+    await B.editor();
+    await B.type('프로젝트 이름', 'TWO');
+    await B.saved();
+    await A.type('프로젝트 이름', 'ONE edited');
+    await A.saved();
+    await A.save();
+    eq(A.d.querySelector('dialog').innerText.includes('찾지 못해'), false, '다른 탭 때문에 그림을 잃음');
+    await A.click('저장');
+    await A.hub('GitHub 에 저장됨');
+    const r = (await control()).repos;
+    ok(r['alice/p1'].files['docs/images/demo.png'] && r['alice/p1'].files['README.md'].startsWith('# ONE edited'), '첫 탭의 저장이 잘못됨');
+    eq((await drafts()).map((d) => d.state.name).sort(), ['ONE edited', 'TWO']);
+  },
+  async '직접 쓴 README 는 덮어쓰기 전에 알린다'() {
+    await B.save();
+    await B.dialog('이 에디터로 만들지 않은 파일을 덮어씁니다: README.md');
+    await B.click('취소');
+    await B.noDialog();
+    eq((await control()).repos['alice/p2'].files['README.md'], '# 손으로 쓴 글\n');
+    await B.close();
+  },
+  async '쓰는 중에 로그인이 끝나도 계속 쓰고, 다시 로그인하면 저장 창이 열린다'() {
+    await control({ expire: true });
+    await A.type('프로젝트 이름', 'AFTER EXPIRY');
+    await A.saved();
+    await A.click('GitHub 에 저장');
+    await A.dialog('다시 로그인해 주세요');
+    await A.hub('로그인이 끝남');
+    ok(A.d.querySelector('#cloud').innerText.includes('로그아웃'), '로그인이 끝나면 로그아웃할 수 없음');
+    await A.type('한 줄 소개', 'still typing');
+    await A.click('다시 로그인');
+    await A.dialog('커밋 하나를 올립니다');
+    eq([A.name(), A.w.PortfolioEditor.getState().oneLine], ['AFTER EXPIRY', 'still typing']);
+    await A.click('저장');
+    await A.hub('GitHub 에 저장됨');
+    ok((await control()).repos['alice/p1'].files['README.md'].startsWith('# AFTER EXPIRY'));
+  },
+  async '인터넷이 끊기면 초안을 지키고, 돌아오면 저장된다'() {
+    await control({ down: true });
+    await A.type('프로젝트 이름', 'OFFLINE');
+    await A.saved();
+    await A.click('GitHub 에 저장');
+    await A.until('실패 알림', (d) => d.querySelector('#toast').textContent.includes('연결하지 못했습니다'));
+    await A.open();
+    await A.title('열지 못했습니다');
+    await control({ down: false });
+    await A.click('다시 시도');
+    await A.editor();
+    eq(A.name(), 'OFFLINE');
+    await A.hub('올리지 않은 변경');
+  },
+  async '로그인 서버가 안 되면 알리고 다시 시도할 수 있다'() {
+    await control({ noLogin: true });
+    const local = ['localhost', '127.0.0.1'].includes(location.hostname);
+    await A.open();
+    // 내 컴퓨터에서는 개발용 토큰 화면으로 바뀝니다. 이미 로그인한 탭은 그대로 이어집니다.
+    local ? await A.editor() : await A.title('열지 못했습니다');
+    await control({ noLogin: false });
+    await A.open();
+    await A.editor();
+  },
+  async '다른 기기에서 저장했으면 어느 쪽을 쓸지 묻는다'() {
+    const theirs = JSON.stringify({ version: 1, type: 'software', images: {}, name: 'FROM LAPTOP', managed: ['README.md', 'portfolio.json'] });
+    await control({ push: { repo: 'alice/p1', files: { 'portfolio.json': theirs } } });
+    await A.open();
+    await A.dialog('어느 쪽으로 이어 쓸까요?');
+    await A.click('취소');
+    await A.title('포트폴리오 저장소를 고릅니다');
+    ok((await drafts()).some((d) => d.state.name === 'OFFLINE'), '취소했는데 초안이 사라짐');
+    await A.click('alice/p1');
+    await A.click('이 컴퓨터의 초안');
+    await A.editor();
+    eq(A.name(), 'OFFLINE');
+    await A.save();
+    await A.dialog('GitHub 에서 바뀐 파일이 있습니다');
+    await A.click('GitHub 의 내용으로 바꾸기');
+    await A.click('버리고 불러오기');
+    await A.until('불러온 내용', (d, w) => !d.querySelector('#editor').hidden && w.PortfolioEditor.getState().name === 'FROM LAPTOP');
+    await A.hub('GitHub 과 같음');
+  },
+  async '고친 것을 버리고 GitHub 의 내용으로 되돌릴 수 있다'() {
+    await A.type('프로젝트 이름', 'MISTAKE');
+    await A.saved();
+    await A.click('저장하기');
+    await A.click('GitHub 의 내용으로 되돌리기');
+    await A.click('취소');
+    eq(A.name(), 'MISTAKE');
+    await A.click('GitHub 의 내용으로 되돌리기');
+    await A.click('버리고 불러오기');
+    await A.until('되돌린 내용', (d, w) => !d.querySelector('#editor').hidden && w.PortfolioEditor.getState().name === 'FROM LAPTOP');
+  },
+  async '망가진 portfolio.json 을 열어도 에디터가 멈추지 않는다'() {
+    const evil = { type: 'software', name: { toString: 1 }, heroImage: 'constructor', learned: '!['.repeat(50000) + '![x](constructor)', features: [null, { title: 5, image: 'h' }], images: { h: { ext: 'html' } }, managed: ['src/main.js', 'docs/x.pdf'] };
+    await control({ push: { repo: 'alice/p1', files: { 'portfolio.json': JSON.stringify(evil), 'docs/images/feature-2.html': '<script>alert(1)<\/script>' } } });
+    for (let i = 0; i < 2; i++) {
+      const t = Date.now();
+      await A.open();
+      await A.editor();
+      ok(Date.now() - t < 5000, '여는 데 너무 오래 걸림');
+    }
+    await A.type('프로젝트 이름', 'FIXED');
+    await A.saved();
+    await A.save();
+    await A.click('덮어쓰고 저장');
+    await A.hub('GitHub 에 저장됨');
+    const f = (await control()).repos['alice/p1'].files;
+    ok(f['src/main.js'] && f['README.md'].startsWith('# FIXED'), '코드 파일이 지워졌거나 저장이 잘못됨');
+  },
+  async '로그아웃해도 초안은 남고, 다른 계정에는 보이지 않는다'() {
+    await A.type('프로젝트 이름', 'ALICE SECRET');
+    await A.saved();
+    await A.click('로그아웃');
+    await A.dialog('GitHub 에 저장하지 않은 변경이 있습니다');
+    await A.click('로그아웃');
+    await A.title('GitHub 으로 로그인해');
+    ok(!A.d.documentElement.innerHTML.includes('ALICE SECRET'), '로그아웃한 화면에 글이 남음');
+    await control({ account: 'bob' });
+    await A.click('다른 계정으로 로그인');
+    await A.title('포트폴리오 저장소를 고릅니다');
+    eq((await control()).prompts.pop(), 'select_account', '계정 고르기 화면을 부르지 않음');
+    ok(!A.d.body.innerText.includes('alice'), '다른 계정에 앞 사람의 저장소나 초안이 보임');
+    await A.click('bob/b1');
+    await A.editor();
+    eq(A.name(), '');
+    await A.click('로그아웃');
+    await A.dialog('초안은 이 컴퓨터에 남고');
+    await A.click('로그아웃');
+    await control({ account: 'alice' });
+    await A.login();
+    await A.title('포트폴리오 저장소를 고릅니다');
+    await A.click('alice/p1');
+    await A.editor();
+    eq(A.name(), 'ALICE SECRET');
+  },
+  async '저장소가 사라지면 초안을 다른 저장소로 옮길 수 있다'() {
+    await A.picture('blue');
+    await A.saved();
+    await control({ remove: 'alice/p1' });
+    await A.open();
+    await A.title('포트폴리오 저장소를 고릅니다');
+    ok(A.d.body.innerText.includes('이 컴퓨터에 초안이 남아 있습니다'), '남은 초안을 알리지 않음');
+    await A.click('다른 저장소로 옮기기');
+    await A.title('초안을 옮길 저장소를 고릅니다');
+    await A.click('alice/p2');
+    await A.click('초안으로 바꾸기');
+    await A.editor();
+    eq([A.name(), A.d.querySelectorAll('#form .image-box img').length], ['ALICE SECRET', 1]);
+    await A.hub('올리지 않은 변경');
+  },
+  async '저장소를 여는 도중에 다른 탭에서 초안을 지우고 로그아웃해도, 초안이 되살아나지 않는다'() {
+    await control({ push: { repo: 'alice/p3', files: { 'README.md': '' } } });
+    await B.open();
+    await B.title('다른 탭에서 열려 있습니다');
+    await B.click('다른 저장소 고르기');
+    await B.title('포트폴리오 저장소를 고릅니다');
+    await control({ slow: 700 });
+    await B.click('alice/p3');
+    await B.title('여는 중');
+    ok([...B.d.querySelectorAll('#cloud button')].every((b) => b.disabled), '여는 도중에 로그아웃을 누를 수 있음');
+    await A.click('로그아웃');
+    await A.dialog('초안은 이 컴퓨터에 남고');
+    A.d.getElementById('wipe-drafts').click();
+    await A.click('로그아웃');
+    await A.title('GitHub 으로 로그인해');
+    await B.title('GitHub 으로 로그인해');
+    await control({ slow: 0 });
+    await wait(1500);
+    eq([(await drafts()).filter((d) => d.login === 'alice').length, (await imageKeys()).length], [0, 0], '지운 초안이 되살아남');
+    await A.login();
+    await A.title('포트폴리오 저장소를 고릅니다');
+    await A.click('alice/p2');
+    await A.editor();
+    await A.picture('green');
+    await A.saved();
+  },
+  async '한 탭에서 초안까지 지우고 로그아웃하면 모든 탭에 적용된다'() {
+    await B.open();
+    await B.title('다른 탭에서 열려 있습니다');
+    await B.click('로그아웃');
+    await B.dialog('초안은 이 컴퓨터에 남고');
+    B.d.getElementById('wipe-drafts').click();
+    await A.save(); // 저장 창을 띄워 둔 탭도 따라 로그아웃해야 한다
+    await B.click('로그아웃');
+    await B.title('GitHub 으로 로그인해');
+    await A.title('GitHub 으로 로그인해');
+    await wait(500);
+    ok(!A.d.querySelector('dialog'), '로그아웃한 탭에 저장 창이 남음');
+    eq([(await drafts()).filter((d) => d.login === 'alice').length, (await imageKeys()).length], [0, 0], '지우기로 한 초안이 남음');
+  },
+};
+
+(async () => {
+  const result = document.getElementById('result');
+  sessionStorage.clear();
+  localStorage.clear();
+  await idb((t) => (t.objectStore('drafts').clear(), t.objectStore('images').clear()));
+  await control({ reset: true });
+  for (const [name, run] of Object.entries(CASES)) {
+    const li = document.createElement('li');
+    li.textContent = name;
+    document.getElementById('log').append(li);
+    try {
+      await run();
+      li.textContent += ' — 통과';
+    } catch (e) {
+      li.className = 'bad';
+      li.textContent += ' — 실패\n' + e.message;
+      return (result.textContent = `실패 (확인 ${checks}개까지 통과)`);
+    }
+  }
+  await A.close();
+  await B.close();
+  result.textContent = `통과: 장면 ${Object.keys(CASES).length}개, 확인 ${checks}개`;
+})();
+</script>
+</body>
+</html>

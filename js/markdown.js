@@ -1,5 +1,5 @@
 // 미리보기용 마크다운 → HTML. 에디터가 만드는 파일에 나오는 문법만 다룹니다.
-// 남이 만든 ZIP 이나 저장소의 글도 들어오므로, 글이 태그나 속성이 되지 않게 합니다.
+// 남이 쓴 저장소의 글도 들어오므로, 글이 태그나 속성이 되지 않게 합니다.
 (function (root, factory) {
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
@@ -8,7 +8,8 @@
   const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   // 글 한 줄 → HTML. 문법을 한 번에 하나씩 떼어 내고, 남은 글은 모두 esc 를 거칩니다.
   // 만든 HTML 을 다시 치환하지 않습니다. 다시 치환하면 속성 안에 태그가 끼어들 수 있습니다.
-  const INLINE = /<br>|`([^`]+)`|!\[([^\]]*)\]\(([^)\s]+)\)|\[((?:!\[[^\]]*\]\([^)\s]+\)|[^\]])+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*/g;
+  // 대괄호 안에는 대괄호를 받지 않습니다. 받으면 ![ 를 길게 되풀이한 글에서 화면이 멈춥니다.
+  const INLINE = /<br>|`([^`]+)`|!\[([^\[\]]*)\]\(([^)\s]+)\)|\[((?:!\[[^\[\]]*\]\([^)\s]+\)|[^\[\]])+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*/g;
   function inlineMd(text, resolve) {
     let out = '';
     let last = 0;
@@ -73,8 +74,10 @@
           else if (!cur.trim()) {
             let j = i;
             while (j < lines.length && !lines[j].trim()) j++;
-            if (j < lines.length && (/^ {2,}\S/.test(lines[j]) || marker.test(lines[j]))) items[items.length - 1].lines.push('');
-            else break;
+            if (!(j < lines.length && (/^ {2,}\S/.test(lines[j]) || marker.test(lines[j])))) break;
+            // 빈 줄 묶음을 한 번에 넘깁니다. 한 줄씩 넘기면 줄마다 끝까지 다시 찾아 느려집니다.
+            for (; i < j; i++) items[items.length - 1].lines.push('');
+            continue;
           } else break;
           i++;
         }

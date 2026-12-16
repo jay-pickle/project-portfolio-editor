@@ -4,24 +4,29 @@
 // client_secret 은 여기 환경 변수에만 있습니다. 포트폴리오 내용은 이 함수를 거치지 않습니다.
 // 환경 변수: GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, GITHUB_APP_SLUG
 
-function readBody(req) {
-  if (req.body && typeof req.body === 'object') return Promise.resolve(req.body);
-  if (typeof req.body === 'string') return Promise.resolve(JSON.parse(req.body || '{}'));
-  return new Promise((resolve, reject) => {
-    let text = '';
-    req.on('data', (chunk) => {
-      text += chunk;
-      if (text.length > 10000) reject(new Error('too large'));
+const MAX_BODY = 10000;
+const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+
+// 본문을 읽어 객체로 돌려줍니다. 객체가 아니면 오류입니다.
+// Vercel 은 본문을 미리 읽어 req.body 에 넣어 줍니다. 그때는 스트림을 기다리지 않습니다(끝나지 않습니다).
+async function readBody(req) {
+  let body = req.body;
+  if (body === undefined && !req.readableEnded && !req.complete) {
+    body = await new Promise((resolve, reject) => {
+      let text = '';
+      const timer = setTimeout(() => reject(new Error('timeout')), 5000);
+      const finish = (fn, v) => (clearTimeout(timer), fn(v));
+      req.on('data', (chunk) => {
+        text += chunk;
+        if (text.length > MAX_BODY) finish(reject, new Error('too large')), (text = '');
+      });
+      req.on('end', () => finish(resolve, text));
+      req.on('error', (e) => finish(reject, e));
     });
-    req.on('end', () => {
-      try {
-        resolve(JSON.parse(text || '{}'));
-      } catch (e) {
-        reject(e);
-      }
-    });
-    req.on('error', reject);
-  });
+  }
+  if (typeof body === 'string') body = JSON.parse(body);
+  if (!isObject(body)) throw new Error('not an object');
+  return body;
 }
 
 module.exports = async function handler(req, res) {
@@ -59,6 +64,8 @@ module.exports = async function handler(req, res) {
   const codeVerifier = str(body.codeVerifier);
   const redirectUri = str(body.redirectUri);
   if (!code || !codeVerifier || !redirectUri) return send(400, { error: 'bad_request' });
+  // 이 사이트의 첫 화면으로 돌아오는 로그인만 바꿔 줍니다.
+  if (redirectUri !== new URL(req.headers.origin).origin + '/') return send(400, { error: 'bad_redirect' });
 
   let data;
   try {
@@ -66,6 +73,7 @@ module.exports = async function handler(req, res) {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify({ client_id: clientId, client_secret: secret, code, code_verifier: codeVerifier, redirect_uri: redirectUri }),
+      signal: AbortSignal.timeout(10000),
     });
     data = await r.json();
   } catch (e) {

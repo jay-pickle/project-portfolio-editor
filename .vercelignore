@@ -2,3 +2,4 @@ test
 tools
 README.md
 .env*
+env.example

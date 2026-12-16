@@ -4,7 +4,6 @@ const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
 const { generate } = require('../js/generate.js');
-const zip = require('../js/zip.js');
 const fixtures = require('./fixtures.js');
 
 const base = process.argv[2] || path.resolve(__dirname, '../..');
@@ -23,7 +22,7 @@ for (const type of ['software', 'hardware']) {
   assert.deepStrictEqual(headings(readme), headings(template), type + ': README 제목 순서가 템플릿과 다름');
   checks++;
 
-  // 2. 모든 상대 링크와 그림 경로가 ZIP 안의 파일(또는 폴더)을 가리킨다
+  // 2. 모든 상대 링크와 그림 경로가 만든 파일(또는 폴더)을 가리킨다
   for (const [file, text] of Object.entries(out.files)) {
     const dir = path.posix.dirname(file);
     for (const m of text.matchAll(/\]\(([^)\s]+)\)/g)) {
@@ -114,7 +113,7 @@ for (const type of ['software', 'hardware']) {
   const all = Object.values(out.files).join('\n');
   for (const w of want) {
     if (w.text) ok(all.includes(w.text), `${type}: 질문 ${w.where} 의 답이 어느 파일에도 나오지 않음`);
-    else ok(out.images.some((i) => i.id === w.image), `${type}: 질문 ${w.where} 의 그림이 ZIP 에 들어가지 않음`);
+    else ok(out.images.some((i) => i.id === w.image), `${type}: 질문 ${w.where} 의 그림이 올라가지 않음`);
   }
 }
 
@@ -153,17 +152,11 @@ for (const type of ['software', 'hardware']) {
   checks += 2;
 }
 
-// 8. ZIP 을 만들고 다시 읽으면 같은 내용이다
-(async () => {
-  const entries = [
-    { path: 'README.md', data: zip.encode('# 한글 제목\n') },
-    { path: 'docs/images/demo.png', data: new Uint8Array([1, 2, 3, 250, 251]) },
-  ];
-  const bytes = zip.create(entries);
-  fs.writeFileSync(path.join(__dirname, 'out', 'test.zip'), bytes);
-  const back = await zip.read(bytes);
-  assert.strictEqual(zip.decode(back['README.md']), '# 한글 제목\n');
-  assert.deepStrictEqual([...back['docs/images/demo.png']], [1, 2, 3, 250, 251]);
-  checks += 2;
-  console.log(`통과: 확인 ${checks}개`);
-})();
+// 8. 그림 id 가 객체에 원래 있는 이름이어도 그림으로 보지 않는다
+for (const id of ['constructor', 'toString', '__proto__']) {
+  const out = generate({ type: 'software', images: {}, heroImage: id });
+  assert.deepStrictEqual(out.images, []);
+  checks++;
+}
+
+console.log(`통과: 확인 ${checks}개`);

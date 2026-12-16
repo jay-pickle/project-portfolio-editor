@@ -6,97 +6,13 @@ const assert = require('assert');
 const GitHubApi = require('../js/github.js');
 const Sync = require('../js/sync.js');
 const fixtures = require('./fixtures.js');
+const { fakeGitHub } = require('./fake-github.js');
 
 const base = process.argv[2] || path.resolve(__dirname, '../..');
 const enc = new TextEncoder();
 let checks = 0;
 const ok = (cond, msg) => (assert.ok(cond, msg), checks++);
 const eq = (a, b, msg) => (assert.deepStrictEqual(a, b, msg), checks++);
-
-// ---------- 가짜 GitHub ----------
-function fakeGitHub() {
-  const blobs = new Map(); // sha → bytes
-  const trees = new Map(); // sha → { 경로: blob sha }
-  const commits = new Map(); // sha → { tree, parents, message }
-  let head = null;
-  let n = 0;
-  const log = [];
-  const id = (p) => (p + (++n).toString(16)).padEnd(40, '0');
-  const json = (status, data) => ({ ok: status < 300, status, json: async () => data, arrayBuffer: async () => new ArrayBuffer(0) });
-  const putBlob = async (bytes) => {
-    const sha = await Sync.gitSha(bytes);
-    blobs.set(sha, bytes);
-    return sha;
-  };
-  const addCommit = (tree, message) => {
-    const t = id('7');
-    trees.set(t, tree);
-    const c = id('c');
-    commits.set(c, { tree: t, parents: head ? [head] : [], message });
-    head = c;
-    return c;
-  };
-  // 시험에서 저장소를 직접 고칠 때 씁니다 (학생이 push 하거나 GitHub 화면에서 고친 경우).
-  const push = async (files, message) => {
-    const tree = head ? { ...trees.get(commits.get(head).tree) } : {};
-    for (const [p, bytes] of Object.entries(files)) bytes === null ? delete tree[p] : (tree[p] = await putBlob(typeof bytes === 'string' ? enc.encode(bytes) : bytes));
-    return addCommit(tree, message || 'push');
-  };
-  const fetch = async (url, init) => {
-    const u = new URL(url);
-    const m = init.method;
-    const p = u.pathname.replace('/repos/me/proj', '');
-    const body = init.body ? JSON.parse(init.body) : null;
-    log.push(m + ' ' + p);
-    assert.strictEqual(init.headers.Authorization, 'Bearer T');
-    assert.strictEqual(init.cache, 'no-store', '브라우저 캐시를 쓰면 방금 올린 커밋이 보이지 않음');
-    if (m === 'GET' && p === '/commits/main') return head ? json(200, { sha: head, commit: { tree: { sha: commits.get(head).tree } } }) : json(409, { message: 'Git Repository is empty.' });
-    if (m === 'GET' && p.startsWith('/git/trees/')) return json(200, { tree: Object.entries(trees.get(p.split('/')[3])).map(([path, sha]) => ({ path, sha, type: 'blob' })), truncated: false });
-    if (m === 'GET' && p.startsWith('/git/blobs/')) {
-      const bytes = blobs.get(p.split('/')[3]);
-      return { ok: true, status: 200, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };
-    }
-    if (m === 'POST' && p === '/git/blobs') return json(201, { sha: await putBlob(new Uint8Array(Buffer.from(body.content, 'base64'))) });
-    if (m === 'POST' && p === '/git/trees') {
-      const tree = { ...trees.get(body.base_tree) };
-      for (const t of body.tree) {
-        if (t.sha === null) delete tree[t.path];
-        else {
-          assert.ok(blobs.has(t.sha), '없는 blob 을 가리킴: ' + t.path);
-          tree[t.path] = t.sha;
-        }
-      }
-      const sha = id('7');
-      trees.set(sha, tree);
-      return json(201, { sha });
-    }
-    if (m === 'POST' && p === '/git/commits') {
-      const sha = id('c');
-      commits.set(sha, { tree: body.tree, parents: body.parents, message: body.message });
-      return json(201, { sha });
-    }
-    if (m === 'PATCH' && p === '/git/refs/heads/main') {
-      assert.strictEqual(body.force, false);
-      if (commits.get(body.sha).parents[0] !== head) return json(422, { message: 'Update is not a fast forward' });
-      head = body.sha;
-      return json(200, {});
-    }
-    if (m === 'PUT' && p === '/contents/README.md') {
-      await push({ 'README.md': new Uint8Array(Buffer.from(body.content, 'base64')) }, body.message);
-      return json(201, {});
-    }
-    return json(404, { message: 'Not Found' });
-  };
-  return {
-    fetch,
-    push,
-    log,
-    files: () => ({ ...trees.get(commits.get(head).tree) }),
-    read: (p) => blobs.get(trees.get(commits.get(head).tree)[p]),
-    count: () => commits.size,
-    message: () => commits.get(head).message,
-  };
-}
 
 const walk = (dir, prefix = '') =>
   fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.name === '.git' ? [] : d.isDirectory() ? walk(path.join(dir, d.name), prefix + d.name + '/') : [prefix + d.name]));
@@ -219,6 +135,82 @@ const walk = (dir, prefix = '') =>
   {
     const built = await Sync.buildFiles(fixtures.software, async (idText) => (idText === 'hero' ? null : imageBytes(idText)));
     ok(built.missing.length === 1 && !built.files[built.missing[0]] && !built.managed.includes(built.missing[0]), '없는 그림 처리가 잘못됨');
+
+    // 10-1. 이 컴퓨터에 없는 그림은 저장소의 것을 쓴다. 순서가 바뀌어도 그림이 서로 바뀌거나 사라지지 않는다
+    const hub = fakeGitHub();
+    const gh = GitHubApi.create({ token: 'T', fetch: hub.fetch });
+    await hub.push({ 'README.md': '# x\n' });
+    const opts = (state, get, known) => ({ full: 'me/proj', branch: 'main', state, getImage: get, known });
+    const st = JSON.parse(JSON.stringify(fixtures.software));
+    let done = await Sync.commit(gh, await Sync.prepare(gh, opts(st, getImage, {})), { message: 'a' });
+    st.features.reverse();
+    const prep = await Sync.prepare(gh, opts(st, async (i) => (i === 'f1' ? null : imageBytes(i)), done.known));
+    eq(prep.built.missing, [], '저장소에 있는 그림을 없다고 함');
+    done = await Sync.commit(gh, prep, { message: 'b' });
+    const again = await Sync.load(gh, 'me/proj', 'main');
+    eq(again.lost, 0);
+    for (const im of again.images) eq([...im.bytes], [...imageBytes(im.id)], `그림 ${im.id} 이 다른 그림으로 바뀜`);
+    ok(again.images.some((im) => im.id === 'f1'), '이 컴퓨터에 없던 그림이 사라짐');
+
+    // 저장소의 그림 자리에 그림이 아닌 파일이 있으면, 다른 이름으로 옮겨 올리지 않는다
+    const { imageType } = require('../js/clean.js');
+    const swapped = JSON.parse(JSON.stringify(st));
+    swapped.features.reverse();
+    const bad = await Sync.prepare(gh, { ...opts(swapped, async () => null, done.known), imageType });
+    ok(bad.built.missing.length > 0 && !Object.keys(bad.built.files).some((p) => /\.(png|jpg)$/.test(p)), '그림이 아닌 파일을 그림 이름으로 올림');
+
+    // 저장 준비 중에 연결이 끊기면, 저장소에 무엇이 있는지 모르는 채로 저장하지 않는다
+    let calls = 0;
+    const flaky = GitHubApi.create({ token: 'T', fetch: (url, init) => (/\/git\/blobs\//.test(url) && ++calls === 1 ? Promise.reject(new TypeError('network')) : hub.fetch(url, init)) });
+    await assert.rejects(Sync.prepare(flaky, opts(st, getImage, done.known)), (e) => e.status === 0);
+
+    // 너무 큰 portfolio.json 은 받지도 올리지도 않는다
+    await assert.rejects(Sync.buildFiles({ type: 'software', images: {}, learned: 'a'.repeat(3e6) }, getImage), /너무 깁니다/);
+    await hub.push({ 'portfolio.json': JSON.stringify({ type: 'software', learned: 'a'.repeat(3e6) }) });
+    await assert.rejects(Sync.load(gh, 'me/proj', 'main'), /너무 커서/);
+    checks += 3;
+  }
+
+  // 10-2. 에디터가 만들 수 없는 이름은 올리지도 지우지도 않는다
+  {
+    await assert.rejects(Sync.buildFiles({ type: 'software', heroImage: 'i', images: { i: { ext: 'html' } } }, getImage), /올릴 수 없는/);
+    await assert.rejects(Sync.buildFiles({ type: 'software', heroImage: 'i', images: { i: { ext: 'png/../../../src/a.png' } } }, getImage), /올릴 수 없는/);
+    const remote = { 'docs/my-report.pdf': '1', 'docs/images/mine.png': '2', 'README.md.bak': '3', 'src/a.js': '4', 'docs/devlog.md': '5' };
+    const plan = Sync.planChanges({ files: {}, shas: {}, remote, prevManaged: Object.keys(remote) });
+    eq(plan.deleted, ['docs/devlog.md'], '에디터의 것이 아닌 파일을 지우려 함');
+    checks += 2;
+  }
+
+  // 10-3. 학생이 직접 쓴 파일을 처음 덮어쓸 때 알린다. 템플릿 그대로인 파일은 알리지 않는다
+  {
+    const hub = fakeGitHub();
+    const gh = GitHubApi.create({ token: 'T', fetch: hub.fetch });
+    const template = new Uint8Array(fs.readFileSync(path.join(base, 'project-portfolio-software-template', 'docs/devlog.md')));
+    await hub.push({ 'README.md': '# 내가 쓴 글\n', 'docs/devlog.md': template });
+    const first = await Sync.load(gh, 'me/proj', 'main');
+    const prep = await Sync.prepare(gh, { full: 'me/proj', branch: 'main', state: fixtures.software, getImage, known: first.known });
+    eq([prep.overwrites, prep.conflicts], [['README.md'], []], '직접 쓴 README 를 덮어쓴다고 알리지 않음');
+  }
+
+  // 10-4. 커밋에는 비공개용 주소가 남는다
+  {
+    const hub = fakeGitHub();
+    const gh = GitHubApi.create({ token: 'T', fetch: hub.fetch });
+    const author = GitHubApi.authorOf({ id: 12, login: 'kim' });
+    eq(author, { name: 'kim', email: '12+kim@users.noreply.github.com' });
+    await hub.push({ 'README.md': '# x\n' });
+    await Sync.commit(gh, await Sync.prepare(gh, { full: 'me/proj', branch: 'main', state: fixtures.software, getImage, known: {} }), { message: 'a', author });
+    eq([hub.commit().author, hub.commit().committer], [author, author], '커밋에 이메일이 그대로 남을 수 있음');
+  }
+
+  // 10-5. 파일 목록이 잘려서 오면 열지 않는다
+  {
+    const hub = fakeGitHub();
+    const gh = GitHubApi.create({ token: 'T', fetch: hub.fetch });
+    await hub.push({ 'README.md': '# x\n' });
+    hub.truncated = true;
+    await assert.rejects(Sync.load(gh, 'me/proj', 'main'), /파일이 너무 많아/);
+    checks++;
   }
 
   // 11. 토큰이 끝났으면 401 이 그대로 올라온다
@@ -246,6 +238,16 @@ const walk = (dir, prefix = '') =>
     eq((await run({ ...post, headers: { host: 'x.test', origin: 'https://evil.test' } })).status, 403, '다른 사이트의 요청을 받음');
     eq((await run({ ...post, headers: { host: 'x.test' } })).status, 403, 'Origin 없는 요청을 받음');
     eq((await run({ method: 'POST', body: { code: 'abc' }, headers: { host: 'x.test', origin: 'https://x.test' } })).status, 400);
+    const from = { host: 'x.test', origin: 'https://x.test' };
+    eq((await run({ ...post, body: { ...post.body, redirectUri: 'https://evil.test/' }, headers: from })).status, 400, '다른 사이트로 돌아오는 로그인을 받음');
+    // 객체가 아닌 본문: 오류로 죽거나 멈추지 않는다. Vercel 처럼 본문을 이미 읽은 경우도 확인한다.
+    const { Readable } = require('stream');
+    for (const body of [null, 0, 'null', '[]', '"a"', '{', '']) eq((await run({ ...post, body, headers: from })).status, 400, '잘못된 본문: ' + body);
+    for (const text of ['null', '[1]', '{', 'x'.repeat(20000)]) eq((await run(Object.assign(Readable.from([text]), { method: 'POST', headers: from }))).status, 400, '잘못된 본문(스트림)');
+    const spent = Readable.from([]);
+    spent.resume();
+    await new Promise((r) => spent.on('end', r));
+    eq((await run(Object.assign(spent, { method: 'POST', headers: from }))).status, 400, '이미 읽은 본문을 기다리며 멈춤');
     const realFetch = global.fetch;
     let sent;
     global.fetch = async (url, init) => ((sent = { url, body: JSON.parse(init.body) }), { json: async () => ({ access_token: 'ghu_1', expires_in: 28800, refresh_token: 'ghr_secret' }) });

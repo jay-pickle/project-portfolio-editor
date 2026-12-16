@@ -1,9 +1,10 @@
-// 화면 동작: 질문 그리기, 자동 저장, 그림 처리, 미리보기, ZIP 내려받기와 불러오기.
+// 편집 화면: 질문 그리기, 그림 처리, 미리보기. 로그인과 저장은 js/cloud.js 가 맡습니다.
 (function () {
   'use strict';
   const SCHEMA = window.PORTFOLIO_SCHEMA;
-  const Cloud = window.PortfolioCloud; // GitHub 연동 (js/cloud.js)
-  const STORE_KEY = 'portfolio-editor:v1';
+  const Cloud = window.PortfolioCloud; // 로그인 · 저장소 · 저장 (js/cloud.js)
+  const { clean, imageType, LIMIT } = window.PortfolioClean;
+  const MAX_GIF = 10 * 1024 * 1024;
   const MAX_SIDE = 1600; // 그림의 긴 쪽 최대 픽셀
 
   const $ = (sel, root) => (root || document).querySelector(sel);
@@ -22,74 +23,22 @@
   };
 
   // ---------- 상태 ----------
-  const blank = () => ({ version: 1, type: 'software', images: {} });
+  const blank = () => clean({}, SCHEMA);
   let state = blank();
   let step = 'basics';
   let rawView = false;
-  const urls = {}; // 그림 id → 미리보기용 주소
-
-  // 저장해 둔 내용을 지금 질문 형식에 맞춥니다. 글자로 저장된 칸을 항목 목록으로 바꿉니다.
-  function normalize(st) {
-    if (!['software', 'hardware'].includes(st.type)) st.type = 'software';
-    st.images = st.images && typeof st.images === 'object' ? st.images : {};
-    delete st.managed; // 저장소의 portfolio.json 에만 붙는 파일 목록
-    const toList = (v, sep) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : typeof v === 'string' ? (sep ? v.split(sep) : [v]).map((x) => x.trim()).filter(Boolean) : []);
-    st.why = toList(st.why);
-    for (const k of ['keep', 'regret', 'try']) st[k] = toList(st[k], /\r?\n/);
-    st.builtWith = toList(st.builtWith, ',');
-    for (const sec of SCHEMA) for (const f of sec.fields) if (f.kind === 'list' && !Array.isArray(st[f.key])) delete st[f.key];
-    return st;
-  }
+  const urls = Object.create(null); // 그림 id → 미리보기용 주소
+  const blobs = new Map(); // 그림 id → 그림
 
   const pick = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v[state.type] : v);
   const visible = (x) => !x.only || x.only === state.type;
   const sections = () => SCHEMA.filter(visible);
 
-  // ---------- 그림 저장소 (IndexedDB) ----------
-  const db = (() => {
-    let opened;
-    const open = () =>
-      opened ||
-      (opened = new Promise((resolve, reject) => {
-        const req = indexedDB.open('portfolio-editor', 1);
-        req.onupgradeneeded = () => req.result.createObjectStore('images');
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      }));
-    const run = async (mode, fn) => {
-      const d = await open();
-      return new Promise((resolve, reject) => {
-        const tx = d.transaction('images', mode);
-        const req = fn(tx.objectStore('images'));
-        tx.oncomplete = () => resolve(req && req.result);
-        tx.onerror = () => reject(tx.error);
-      });
-    };
-    return {
-      put: (id, blob) => run('readwrite', (s) => s.put(blob, id)),
-      get: (id) => run('readonly', (s) => s.get(id)),
-      del: (id) => run('readwrite', (s) => s.delete(id)),
-      clear: () => run('readwrite', (s) => s.clear()),
-    };
-  })();
-
-  // ---------- 저장 ----------
-  let saveTimer;
-  function save() {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      try {
-        localStorage.setItem(STORE_KEY, JSON.stringify(state));
-      } catch (e) {
-        toast('브라우저에 저장하지 못했습니다. ZIP 으로 내려받아 두세요.');
-      }
-    }, 300);
-  }
+  // ---------- 바뀜 알리기 ----------
+  // 바뀔 때마다 cloud.js 에 알리고, cloud.js 가 이 컴퓨터에 자동저장합니다.
   let previewTimer;
-  const changeListeners = [];
   function changed() {
-    save();
-    changeListeners.forEach((fn) => fn());
+    Cloud.changed();
     clearTimeout(previewTimer);
     previewTimer = setTimeout(() => {
       renderPreview();
@@ -108,7 +57,11 @@
   // ---------- 그림 처리 ----------
   // 모든 그림을 캔버스로 다시 그려 저장합니다. 크기를 줄이고, 사진에 들어 있는 위치 정보를 없앱니다.
   async function processImage(file) {
-    if (file.type === 'image/gif') return { blob: file, ext: 'gif' };
+    // 이름이 아니라 내용으로 확인합니다. GIF 라고 적힌 사진을 그대로 넣으면 위치 정보가 남습니다.
+    if (imageType(new Uint8Array(await file.slice(0, 16).arrayBuffer())) === 'gif') {
+      if (file.size > MAX_GIF) throw new Error('GIF 는 10MB 까지 넣을 수 있습니다.');
+      return { blob: new Blob([file], { type: 'image/gif' }), ext: 'gif' };
+    }
     let bitmap;
     try {
       bitmap = await createImageBitmap(file);
@@ -133,33 +86,30 @@
 
   async function setImage(target, key, file) {
     if (!file || !file.type.startsWith('image/')) return toast('그림 파일을 골라 주세요.');
+    const opened = state; // 그림을 처리하는 사이에 다른 저장소를 열었으면 넣지 않습니다
     try {
       const { blob, ext } = await processImage(file);
-      await removeImage(target[key]);
+      if (state !== opened) return;
+      removeImage(target[key]);
       const id = 'img' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-      await db.put(id, blob);
       state.images[id] = { ext };
+      blobs.set(id, blob);
       urls[id] = URL.createObjectURL(blob);
       target[key] = id;
+      Cloud.imageChanged(id, blob);
       changed();
       renderForm();
     } catch (e) {
       toast(e.message);
     }
   }
-  async function removeImage(id) {
+  function removeImage(id) {
     if (!id) return;
     delete state.images[id];
     if (urls[id]) URL.revokeObjectURL(urls[id]);
     delete urls[id];
-    await db.del(id).catch(() => {});
-  }
-  async function loadUrls() {
-    for (const id of Object.keys(state.images || {})) {
-      const blob = await db.get(id).catch(() => null);
-      if (blob) urls[id] = URL.createObjectURL(blob);
-      else delete state.images[id]; // 그림이 사라졌으면 표시도 지움
-    }
+    blobs.delete(id);
+    Cloud.imageChanged(id, null);
   }
 
   // ---------- 질문 그리기 ----------
@@ -174,7 +124,7 @@
     const common = { id, 'aria-describedby': hint ? id + 'h' : null };
     let control;
     if (def.kind === 'text') {
-      control = el('input', { ...common, type: 'text', value: target[def.key] || '', oninput: (e) => ((target[def.key] = e.target.value), changed()) });
+      control = el('input', { ...common, type: 'text', maxlength: LIMIT.text, value: target[def.key] || '', oninput: (e) => ((target[def.key] = e.target.value), changed()) });
     } else if (def.kind === 'date') {
       control = el('input', { ...common, type: 'date', value: target[def.key] || '', oninput: (e) => ((target[def.key] = e.target.value), changed()) });
     } else if (def.kind === 'period') {
@@ -186,7 +136,7 @@
     } else if (def.kind === 'choice') {
       control = choiceBox(def, target, common);
     } else if (def.kind === 'textarea') {
-      control = el('textarea', { ...common, rows: def.rows || 3, class: def.mono ? 'mono' : null, spellcheck: def.mono ? 'false' : null, oninput: (e) => ((target[def.key] = e.target.value), changed()) });
+      control = el('textarea', { ...common, maxlength: LIMIT.textarea, rows: def.rows || 3, class: def.mono ? 'mono' : null, spellcheck: def.mono ? 'false' : null, oninput: (e) => ((target[def.key] = e.target.value), changed()) });
       control.value = target[def.key] || '';
     } else if (def.kind === 'select') {
       control = el('select', { ...common, onchange: (e) => ((target[def.key] = e.target.value), changed()) }, def.options.map((o) => el('option', { value: o }, o || '고르기')));
@@ -235,7 +185,7 @@
   // 사용 기술: 하나 쓰고 Enter 를 누르면 등록됩니다. README 에는 쉼표로 이어져 들어갑니다.
   function tagsBox(def, target, common) {
     const list = (target[def.key] = Array.isArray(target[def.key]) ? target[def.key] : []);
-    const input = el('input', { ...common, type: 'text', placeholder: '쓰고 Enter', autocomplete: 'off' });
+    const input = el('input', { ...common, type: 'text', maxlength: LIMIT.text, placeholder: '쓰고 Enter', autocomplete: 'off' });
     const box = el('div', { class: 'tags', onclick: (e) => e.target === box && input.focus() });
     const draw = () => {
       box.querySelectorAll('.chip').forEach((n) => n.remove());
@@ -254,7 +204,7 @@
       const fresh = input.value.split(',').map((x) => x.trim()).filter((x) => x && !list.includes(x));
       input.value = '';
       if (!fresh.length) return;
-      list.push(...fresh);
+      list.push(...fresh.slice(0, LIMIT.list - list.length));
       draw();
       changed();
     };
@@ -291,13 +241,14 @@
     list.forEach((text, i) => {
       const ta = el('textarea', {
         rows: 1,
+        maxlength: LIMIT.textarea,
         'aria-label': `${label} ${i + 1}`,
         oninput: (e) => ((list[i] = e.target.value), fit(e.target), changed()),
         onkeydown: (e) => {
           if (e.isComposing || e.keyCode === 229) return;
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
-            if (!list[i].trim()) return;
+            if (!list[i].trim() || list.length >= LIMIT.list) return;
             list.splice(i + 1, 0, '');
             redraw(i + 1);
           } else if (e.key === 'Backspace' && !list[i] && list.length > 1) {
@@ -320,7 +271,7 @@
       );
       requestAnimationFrame(() => fit(ta));
     });
-    box.append(el('button', { type: 'button', class: 'btn add-btn', onclick: () => (list.push(''), redraw(list.length - 1)) }, '+ 추가'));
+    box.append(el('button', { type: 'button', class: 'btn add-btn', disabled: list.length >= LIMIT.list, onclick: () => (list.push(''), redraw(list.length - 1)) }, '+ 추가'));
     return box;
   }
 
@@ -361,7 +312,7 @@
       'div',
       { class: 'choice' },
       select,
-      custom && el('input', { type: 'text', 'aria-label': pick(def.label) + ' 직접 입력', placeholder: def.otherHint || '', value, oninput: (e) => ((target[def.key] = e.target.value), changed()) })
+      custom && el('input', { type: 'text', maxlength: LIMIT.text, 'aria-label': pick(def.label) + ' 직접 입력', placeholder: def.otherHint || '', value, oninput: (e) => ((target[def.key] = e.target.value), changed()) })
     );
   }
   const optionalOpen = new WeakMap(); // 항목 → 버튼을 눌러 연 칸 이름
@@ -374,17 +325,17 @@
       'div',
       { class: 'image-box' },
       has && el('img', { src: urls[imgId], alt: '' }),
-      el('span', { class: 'image-text' }, has ? '그림이 들어 있습니다.' : '그림을 여기에 끌어다 놓거나 「그림 고르기」를 누릅니다.'),
+      el('span', { class: 'image-text' }, has ? '그림이 들어 있습니다.' : imgId ? '이 컴퓨터에서 그림을 찾지 못했습니다. 그림을 다시 넣어 주세요.' : '그림을 여기에 끌어다 놓거나 「그림 고르기」를 누릅니다.'),
       input,
       el('button', { type: 'button', class: 'btn small', onclick: () => input.click() }, has ? '바꾸기' : '그림 고르기'),
-      has &&
+      imgId &&
         el(
           'button',
           {
             type: 'button',
             class: 'btn small',
-            onclick: async () => {
-              await removeImage(imgId);
+            onclick: () => {
+              removeImage(imgId);
               target[def.key] = '';
               changed();
               renderForm();
@@ -438,8 +389,8 @@
                   type: 'button',
                   class: 'icon-btn',
                   'aria-label': title + ' 지우기',
-                  onclick: async () => {
-                    for (const c of def.cols) if (c.kind === 'image') await removeImage(item[c.key]);
+                  onclick: () => {
+                    for (const c of def.cols) if (c.kind === 'image') removeImage(item[c.key]);
                     list.splice(i, 1);
                     changed();
                     renderForm();
@@ -459,6 +410,7 @@
         {
           type: 'button',
           class: 'btn add-btn',
+          disabled: list.length >= LIMIT.list,
           onclick: () => {
             list.push({});
             changed();
@@ -520,19 +472,18 @@
 
   function renderNav() {
     const nav = $('#nav');
-    nav.replaceChildren();
-    const items = sections().map((s) => ({ id: s.id, title: pick(s.title), on: hasContent(s) }));
-    items.push({ id: 'export', title: Cloud && Cloud.available() ? '저장하기' : '내려받기' });
-    for (const it of items) {
-      nav.append(
-        el(
-          'button',
-          { type: 'button', 'aria-current': it.id === step ? 'step' : null, onclick: () => go(it.id) },
-          it.id === 'export' ? el('span', { class: 'dot', style: 'visibility:hidden' }) : el('span', { class: 'dot' + (it.on ? ' on' : '') }),
-          it.title
-        )
-      );
+    const items = [...sections().map((s) => ({ id: s.id, title: pick(s.title), on: hasContent(s) })), { id: 'export', title: '저장하기' }];
+    // 목록이 그대로면 버튼을 다시 만들지 않습니다. 누르는 중인 버튼이 사라지면 클릭이 먹지 않습니다.
+    const shape = JSON.stringify(items.map((it) => [it.id, it.title]));
+    if (nav.dataset.shape !== shape) {
+      nav.dataset.shape = shape;
+      nav.replaceChildren(...items.map((it) => el('button', { type: 'button', onclick: () => go(it.id) }, el('span', { class: 'dot', style: it.id === 'export' ? 'visibility:hidden' : null }), it.title)));
     }
+    items.forEach((it, i) => {
+      const button = nav.children[i];
+      it.id === step ? button.setAttribute('aria-current', 'step') : button.removeAttribute('aria-current');
+      button.firstChild.classList.toggle('on', !!it.on);
+    });
   }
 
   function go(id) {
@@ -574,66 +525,35 @@
     render();
   }
 
-  // ---------- 내려받기 화면 ----------
+  // ---------- 저장하기 화면 ----------
   function exportView() {
     const out = PortfolioGen.generate(state);
     const missing = [];
     if (!String(state.name || '').trim()) missing.push('프로젝트 이름');
     if (!String(state.oneLine || '').trim()) missing.push('한 줄 소개');
     const paths = [...Object.keys(out.files), ...out.images.map((i) => i.path), 'portfolio.json'];
-    const cloud = Cloud && Cloud.available();
-    const check = missing.length ? el('div', { class: 'notice' }, '아직 비어 있습니다: ' + missing.join(', ')) : el('div', { class: 'notice ok' }, '꼭 필요한 항목을 모두 채웠습니다.');
-    const files = [el('h2', {}, cloud ? '저장소에 올라가는 파일' : 'ZIP 에 들어가는 파일'), el('ul', { class: 'file-list' }, paths.map((p) => el('li', {}, p)))];
-    const aiBtn = el('button', { type: 'button', class: 'btn', onclick: copyAiPrompt }, 'AI 에게 영어 교정 부탁하는 글 복사');
-    const zipHow = [
-      el(
-        'ol',
-        {},
-        el('li', {}, '내려받은 ZIP 의 압축을 풉니다.'),
-        el('li', {}, 'GitHub 에서 내 저장소를 열고 Add file → Upload files 를 누릅니다.'),
-        el('li', {}, '압축을 푼 폴더 안의 파일과 폴더를 모두 골라 끌어다 놓습니다. 폴더 자체가 아니라 그 안의 내용을 올립니다.'),
-        el('li', {}, '아래 Commit changes 를 누릅니다.')
-      ),
-      el('p', { class: 'hint' }, '이렇게 올리면 저장소에 원래 있던 자리 표시 그림과 쓰지 않는 파일은 그대로 남습니다. 쓰지 않는 것은 저장소에서 직접 지웁니다.'),
-    ];
-    const notes = el(
-      'ul',
-      {},
-      el('li', {}, '저장소의 README.md 와 docs 안의 같은 이름 파일이 덮어써집니다. 코드 파일(src 등)은 건드리지 않습니다.'),
-      el('li', {}, 'GitHub 에서 README 를 직접 고쳤다면 그 내용은 이 에디터로 가져올 수 없습니다. 고칠 때는 이 에디터에서 고쳐 다시 저장합니다.'),
-      el('li', {}, '쓴 내용 원본은 저장소의 portfolio.json 에 들어 있습니다. 이 파일은 지우지 않습니다.'),
-      el('li', {}, '프로젝트 종류를 바꾸면, 바꾼 종류의 문서에 쓰이지 않는 그림(예: 회로도)은 올라가지 않습니다.'),
-      el('li', {}, '사진은 긴 쪽 ' + MAX_SIDE + '픽셀로 줄이고, 사진에 들어 있는 위치 정보를 지워서 넣습니다.'),
-      el('li', {}, cloud ? '학원이나 다른 사람과 함께 쓰는 컴퓨터라면, 저장한 뒤 위쪽 「로그아웃」을 누릅니다. 이 브라우저에 남은 내용도 함께 지워집니다.' : '학원이나 다른 사람과 함께 쓰는 컴퓨터라면, 내려받은 뒤 위쪽 「새로 시작」으로 이 브라우저에 남은 내용을 지웁니다.')
-    );
-    if (cloud) {
-      return el(
-        'div',
-        { class: 'export' },
-        el('h1', { tabindex: '-1' }, '저장하기'),
-        el('p', { class: 'intro' }, '쓴 내용을 파일로 만들어 내 GitHub 저장소에 커밋 하나로 올립니다.'),
-        check,
-        Cloud.exportSection(),
-        el('div', { class: 'row' }, aiBtn),
-        files,
-        el('h2', {}, '알아 둘 것'),
-        notes,
-        el('details', { class: 'more' }, el('summary', {}, '로그인하지 않고 ZIP 으로 내려받아 올리기'), el('div', { class: 'row' }, el('button', { type: 'button', class: 'btn', onclick: downloadZip }, 'ZIP 내려받기')), zipHow, el('p', { class: 'hint' }, '이어서 쓸 때는 받은 ZIP 을 위쪽 「불러오기」로 엽니다.'))
-      );
-    }
     return el(
       'div',
       { class: 'export' },
-      el('h1', { tabindex: '-1' }, '내려받기'),
-      el('p', { class: 'intro' }, '쓴 내용을 저장소에 올릴 파일로 만들어 ZIP 하나로 내려받습니다.'),
-      check,
-      files,
-      el('div', { class: 'row' }, el('button', { type: 'button', class: 'btn primary', onclick: downloadZip }, 'ZIP 내려받기'), aiBtn),
-      el('h2', {}, '내 저장소에 올리는 방법'),
-      zipHow,
+      el('h1', { tabindex: '-1' }, '저장하기'),
+      el('p', { class: 'intro' }, '쓴 내용을 파일로 만들어 내 GitHub 저장소에 커밋 하나로 올립니다.'),
+      missing.length ? el('div', { class: 'notice' }, '아직 비어 있습니다: ' + missing.join(', ')) : el('div', { class: 'notice ok' }, '꼭 필요한 항목을 모두 채웠습니다.'),
+      Cloud.exportSection(),
+      el('div', { class: 'row' }, el('button', { type: 'button', class: 'btn', onclick: copyAiPrompt }, 'AI 에게 영어 교정 부탁하는 글 복사')),
+      el('h2', {}, '저장소에 올라가는 파일'),
+      el('ul', { class: 'file-list' }, paths.map((p) => el('li', {}, p))),
       el('h2', {}, '알아 둘 것'),
-      notes,
-      el('p', { class: 'hint' }, '다음에 이어서 쓰려면 이 ZIP 을 「불러오기」로 엽니다. ZIP 안의 portfolio.json 에 쓴 내용이 들어 있습니다.')
+      el(
+        'ul',
+        {},
+        el('li', {}, '쓰는 동안에는 이 컴퓨터의 이 브라우저에만 자동저장됩니다. 브라우저 기록을 지우면 사라지므로, 쓰고 나면 GitHub 에 저장합니다.'),
+        el('li', {}, '다른 컴퓨터에서 이어 쓰려면 먼저 GitHub 에 저장합니다.'),
+        el('li', {}, '저장소의 README.md 와 docs 안의 같은 이름 파일이 덮어써집니다. 코드 파일(src 등)은 건드리지 않습니다.'),
+        el('li', {}, 'GitHub 에서 README 를 직접 고쳤다면 그 내용은 이 에디터로 가져올 수 없습니다. 고칠 때는 이 에디터에서 고쳐 다시 저장합니다.'),
+        el('li', {}, '쓴 내용 원본은 저장소의 portfolio.json 에 들어 있습니다. 이 파일은 지우지 않습니다.'),
+        el('li', {}, '프로젝트 종류를 바꾸면, 바꾼 종류의 문서에 쓰이지 않는 그림(예: 회로도)은 올라가지 않습니다.'),
+        el('li', {}, '사진은 긴 쪽 ' + MAX_SIDE + '픽셀로 줄이고, 사진에 들어 있는 위치 정보를 지워서 넣습니다.')
+      )
     );
   }
 
@@ -678,7 +598,7 @@
       body.replaceChildren(el('pre', { class: 'raw' }, text));
       return;
     }
-    const byPath = {};
+    const byPath = Object.create(null);
     out.images.forEach((im) => (byPath[im.path] = urls[im.id]));
     const dir = currentFile.split('/').slice(0, -1);
     const resolve = (src) => {
@@ -689,88 +609,20 @@
     body.innerHTML = PortfolioMarkdown.toHtml(text, resolve);
   }
 
-  // ---------- ZIP ----------
-  const slug = (s) =>
-    String(s || '')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '');
-  async function buildZip() {
-    const out = PortfolioGen.generate(state);
-    const entries = Object.entries(out.files).map(([path, text]) => ({ path, data: MiniZip.encode(text) }));
-    for (const im of out.images) {
-      const blob = await db.get(im.id);
-      if (blob) entries.push({ path: im.path, data: new Uint8Array(await blob.arrayBuffer()) });
-    }
-    entries.push({ path: 'portfolio.json', data: MiniZip.encode(JSON.stringify(state, null, 2) + '\n') });
-    return MiniZip.create(entries);
-  }
-  async function downloadZip() {
-    const bytes = await buildZip();
-    const a = el('a', { href: URL.createObjectURL(new Blob([bytes], { type: 'application/zip' })), download: (slug(state.name) || 'project') + '-portfolio.zip' });
-    document.body.append(a);
-    a.click();
-    setTimeout(() => (URL.revokeObjectURL(a.href), a.remove()), 1000);
-    toast('ZIP 을 내려받았습니다. 압축을 풀어 저장소에 올립니다.');
-  }
-
-  const MIME = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif' };
-  // 에디터의 내용을 통째로 바꿉니다. images: [{ id, bytes }]
-  async function applyState(next, images) {
-    normalize(next);
-    await db.clear();
-    Object.keys(urls).forEach((id) => (URL.revokeObjectURL(urls[id]), delete urls[id]));
-    for (const im of images || []) {
-      const meta = next.images[im.id];
-      if (meta) await db.put(im.id, new Blob([im.bytes], { type: MIME[meta.ext] || 'application/octet-stream' }));
-    }
+  // ---------- cloud.js 와 주고받는 것 ----------
+  // 에디터의 내용을 통째로 바꿉니다. next 는 clean 을 거친 내용, images 는 Map(그림 id → Blob) 입니다.
+  function replaceState(next, images) {
+    for (const id of Object.keys(urls)) (URL.revokeObjectURL(urls[id]), delete urls[id]);
+    blobs.clear();
+    for (const [id, blob] of images || []) (blobs.set(id, blob), (urls[id] = URL.createObjectURL(blob)));
     state = next;
-    await loadUrls();
     step = 'basics';
-    clearTimeout(saveTimer);
-    localStorage.setItem(STORE_KEY, JSON.stringify(state));
-    render();
-  }
-  async function clearAll() {
-    clearTimeout(saveTimer);
-    localStorage.removeItem(STORE_KEY);
-    await db.clear();
-    Object.keys(urls).forEach((id) => (URL.revokeObjectURL(urls[id]), delete urls[id]));
-    state = blank();
-    step = 'basics';
+    clearTimeout(previewTimer);
     render();
   }
   async function imageBytes(id) {
-    const blob = await db.get(id).catch(() => null);
+    const blob = blobs.get(id);
     return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
-  }
-  const hasAny = () => SCHEMA.some(hasContent) || Object.keys(state.images || {}).length > 0;
-  async function loadFile(file) {
-    try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      let next;
-      let zip = null;
-      if (/\.json$/i.test(file.name)) next = JSON.parse(MiniZip.decode(bytes));
-      else {
-        zip = await MiniZip.read(bytes);
-        const key = Object.keys(zip).find((k) => k === 'portfolio.json' || k.endsWith('/portfolio.json'));
-        if (!key) throw new Error('이 ZIP 에는 portfolio.json 이 없습니다. 이 에디터로 내려받은 ZIP 을 골라 주세요.');
-        next = JSON.parse(MiniZip.decode(zip[key]));
-        zip.prefix = key.slice(0, -'portfolio.json'.length);
-      }
-      if (!next || typeof next !== 'object' || !['software', 'hardware'].includes(next.type)) throw new Error('포트폴리오 파일이 아닙니다.');
-      normalize(next);
-      const placed = PortfolioGen.planImages(next).placed;
-      const found = [];
-      if (zip) for (const im of placed) if (zip[zip.prefix + im.path]) found.push({ id: im.id, bytes: zip[zip.prefix + im.path] });
-      await applyState(next, found);
-      // 지금 종류의 문서에 쓰이는 그림 가운데 파일에 없던 것만 셉니다.
-      const lost = placed.filter((im) => !state.images[im.id]).length;
-      if (Cloud) Cloud.contentReplaced();
-      toast(lost ? `불러왔습니다. 그림 ${lost}장은 파일에 없어 다시 넣어야 합니다.` : '불러왔습니다.');
-    } catch (e) {
-      toast(e instanceof SyntaxError ? '파일을 읽을 수 없습니다.' : e.message);
-    }
   }
 
   async function copyAiPrompt() {
@@ -795,57 +647,24 @@
     renderPreview();
   }
 
-  async function start() {
-    try {
-      const saved = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
-      if (saved && typeof saved === 'object') state = Object.assign(blank(), saved);
-    } catch (e) {
-      /* 저장된 내용을 읽지 못하면 빈 상태로 시작 */
-    }
-    normalize(state);
-    await loadUrls();
-
-    document.querySelectorAll('.seg button').forEach((b) => b.addEventListener('click', () => setType(b.dataset.type)));
-    $('#zip-btn').addEventListener('click', downloadZip);
-    $('#load-input').addEventListener('change', (e) => {
-      if (e.target.files[0]) loadFile(e.target.files[0]);
-      e.target.value = '';
-    });
-    $('#raw-btn').addEventListener('click', (e) => {
-      rawView = !rawView;
-      e.target.setAttribute('aria-pressed', String(rawView));
-      e.target.textContent = rawView ? '화면처럼 보기' : '원본 글자 보기';
-      renderPreview();
-    });
-    const reset = $('#reset-btn');
-    reset.addEventListener('click', async () => {
-      if (!reset.classList.contains('armed')) {
-        reset.classList.add('armed');
-        reset.textContent = '정말 모두 지우기';
-        setTimeout(() => (reset.classList.remove('armed'), (reset.textContent = '새로 시작')), 4000);
-        return;
-      }
-      reset.classList.remove('armed');
-      reset.textContent = '새로 시작';
-      if (Cloud) Cloud.forget();
-      await clearAll();
-      toast('이 브라우저에 저장된 내용을 모두 지웠습니다.');
-    });
-    render();
-    if (Cloud) Cloud.init({ el, toast, getState: () => state, applyState, clearAll, imageBytes, hasAny, render, onChange: (fn) => changeListeners.push(fn) });
-  }
+  document.querySelectorAll('.seg button').forEach((b) => b.addEventListener('click', () => setType(b.dataset.type)));
+  $('#raw-btn').addEventListener('click', (e) => {
+    rawView = !rawView;
+    e.target.setAttribute('aria-pressed', String(rawView));
+    e.target.textContent = rawView ? '화면처럼 보기' : '원본 글자 보기';
+    renderPreview();
+  });
 
   // 시험과 점검에 쓰는 창구
   window.PortfolioEditor = {
     getState: () => state,
     setState: (next) => {
-      state = normalize(Object.assign(blank(), next));
+      state = clean(next, SCHEMA);
+      Cloud.stateReplaced(state);
       changed();
       render();
     },
-    buildZip,
-    loadFile,
   };
 
-  start();
+  Cloud.init({ el, toast, getState: () => state, replaceState, blank, imageBytes, render });
 })();
