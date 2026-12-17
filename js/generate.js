@@ -6,17 +6,39 @@
   else root.PortfolioGen = api;
 })(typeof self !== 'undefined' ? self : this, function () {
   const t = (v) => (v == null ? '' : String(v)).trim();
+  // 학생이 쓴 글 한 줄을 문서에 넣을 수 있게 다듬습니다. 코드(`…`) 안은 그대로 둡니다.
+  //   HTML 태그와 주석: 뒤의 글을 숨기거나 모양을 바꾸지 못하게 글자로 둡니다(<br> 과 <주소> 는 그대로).
+  //   그림 문법(![…](…), ![…][…]): 밖의 그림을 문서에 띄우지 못하게 링크로 바꿉니다. 그림은 에디터의 그림 칸으로 넣습니다.
+  const safe = (line) =>
+    line
+      .split(/(`+[^`]*`+)/)
+      .map((x, i) => (i % 2 ? x : x.replace(/<(?=[a-z/!?])(?!br ?\/?>|https?:)/gi, '&lt;').replace(/!\[([^\[\]]*)\](?=[(\[])/g, '[$1]')))
+      .join('');
   // 줄바꿈을 sep 으로 잇습니다. 빈칸을 길게 넣은 글에서 느려지지 않게 줄 단위로 나눠 다룹니다.
-  const oneLine = (v, sep) => t(v).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join(sep);
+  const oneLine = (v, sep) => t(v).split(/\r?\n/).map((l) => safe(l.trim())).filter(Boolean).join(sep);
   const inline = (v) => oneLine(v, ' ');
   // 여러 줄로 쓴 글: README 파일에서는 줄바꿈 하나가 사라지므로, 줄 끝에 공백 두 칸을 붙여 줄바꿈을 살립니다.
-  const para = (v) =>
-    t(v)
+  // 코드 블록(``` 로 감싼 줄) 안은 손대지 않습니다.
+  const para = (v) => {
+    let fence = '';
+    return t(v)
       .split(/\r?\n/)
-      .map((l) => l.trimEnd())
+      .map((raw) => {
+        const l = raw.trimEnd();
+        const mark = /^ {0,3}(`{3,}|~{3,})/.exec(l);
+        if (fence) {
+          if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !l.trim().slice(mark[1].length)) fence = '';
+          return l;
+        }
+        if (mark) return (fence = mark[1]), l;
+        return safe(l);
+      })
       .join('\n')
       .replace(/([^\n])\n(?=[^\n])/g, '$1  \n');
+  };
   const cell = (v) => oneLine(v, '<br>').replace(/\|/g, '\\|');
+  // 코드(`…`)로 넣는 칸. 코드 안의 글자는 그대로 보이므로 다듬지 않습니다.
+  const codeCell = (v) => t(v).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join(' ').replace(/\|/g, '\\|');
   // 마크다운 표가 들어 있는지: 표의 첫 줄 바로 아래에 칸을 나누는 줄(|---|---|)이 있으면 표로 봅니다.
   const hasTable = (v) => {
     const lines = t(v).split(/\r?\n/).map((l) => l.trim());
@@ -24,7 +46,7 @@
   };
   // 붙여 넣은 측정 기록을 원래 모양대로 둡니다. 문서의 나머지를 깨뜨릴 수 있는 것만 고칩니다.
   //   제목: 가장 큰 제목이 base 단계가 되게 맞춥니다. 코드 블록: 닫지 않았으면 닫습니다.
-  //   HTML 태그와 주석: 뒤의 글을 숨기거나 모양을 바꾸지 못하게 글자로 둡니다(<br> 과 <주소> 는 그대로).
+  //   HTML 태그와 주석, 그림 문법: safe 와 같이 다룹니다.
   // title: 글에 처음 나온 제목, shaped: 제목이나 코드 블록이 있어 모양을 지켜야 하는 글인지
   function record(v, base) {
     const parts = []; // { line, text: 코드 블록 밖의 글인지, level: 제목이면 1~6 }
@@ -48,7 +70,7 @@
       } else parts.push(atx ? { line: atx[2] || '', text: true, level: atx[1].length } : { line, text: true });
     }
     const top = Math.min(7, ...parts.filter((p) => p.level).map((p) => p.level));
-    const plain = (line) => line.split(/(`+[^`]*`+)/).map((x, i) => (i % 2 ? x : x.replace(/<(?=[a-z/!?])(?!br ?\/?>|https?:)/gi, '&lt;'))).join('');
+    const plain = safe;
     const out = parts.map((p) => (p.text ? (p.level ? '#'.repeat(Math.min(6, p.level - top + base)) + ' ' : '') + plain(p.line) : p.line));
     if (fence) out.push(fence);
     const head = parts.find((p) => p.level && t(p.line));
@@ -214,7 +236,8 @@
             'model',
             'qty',
             'role',
-            (r) => (/^https?:\/\//.test(t(r.link)) ? `[link](${t(r.link)})` : cell(r.link)),
+            // 주소에 빈칸·괄호·꺾쇠가 있으면 링크 문법을 벗어나 글이 HTML 이 될 수 있어, 그때는 글자로 둡니다.
+            (r) => (/^https?:\/\/[^\s<>()|`]+$/.test(t(r.link)) ? `[link](${t(r.link)})` : cell(r.link)),
           ]),
           ''
         );
@@ -239,7 +262,7 @@
 
     if (cad.length) {
       files['cad/README.md'] =
-        ['# 3D Models', '', table(['File', 'Part', 'Qty', 'Print notes'], cad, [(r) => (t(r.file) ? '`' + cell(r.file) + '`' : ''), 'part', 'qty', 'notes'])].join('\n') + '\n';
+        ['# 3D Models', '', table(['File', 'Part', 'Qty', 'Print notes'], cad, [(r) => (t(r.file) ? '`' + codeCell(r.file) + '`' : ''), 'part', 'qty', 'notes'])].join('\n') + '\n';
     }
 
     if (tests.length || records.size) {
@@ -352,7 +375,7 @@
       // Firmware
       const F = [];
       const fw = filled(state.firmwareFiles, ['file', 'does']);
-      if (fw.length) F.push(table(['File', 'What it does'], fw, [(r) => (t(r.file) ? '`' + cell(r.file) + '`' : ''), 'does']), '');
+      if (fw.length) F.push(table(['File', 'What it does'], fw, [(r) => (t(r.file) ? '`' + codeCell(r.file) + '`' : ''), 'does']), '');
       const bullets = [];
       if (t(state.mainLogic)) bullets.push('- **Main logic** — ' + inline(state.mainLogic));
       if (t(state.libraries)) bullets.push('- **Libraries** — ' + inline(state.libraries));

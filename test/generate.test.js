@@ -206,6 +206,20 @@ checks += 4;
   ok(generate(compact(st)).files['docs/devlog.md'].includes('## Week 1 — 2026-12-16\n\n![Week 1](images/week-1.jpg)'), '저장할 때 사진 번호가 제목과 다름');
 }
 
+// 6-9. 학생이 쓴 글은 HTML 이나 밖의 그림이 되지 않는다. 코드 안은 그대로 둔다
+{
+  const sw = readmeOf({ name: 'A <img src=x>', oneLine: '<!-- 숨김', why: ['<b>굵게</b> 3 < 5 `<b>` <https://x.test> a<br>b'], learned: '<details>\n```\n<b>코드</b>\n```\n<i>뒤</i>', keep: ['![추적](https://evil.test/p.png)'], try: ['![x][ref]'], demoLink: '<script>' });
+  ok(sw.startsWith('# A &lt;img src=x>\n\n> &lt;!-- 숨김\n'), '제목이나 한 줄 소개가 HTML 이 됨');
+  ok(sw.includes('&lt;b>굵게&lt;/b> 3 < 5 `<b>` <https://x.test> a<br>b'), '글 속 태그가 HTML 이 되거나 코드가 바뀜');
+  ok(sw.includes('&lt;details>  \n```  \n<b>코드</b>  \n```  \n&lt;i>뒤&lt;/i>'), '여러 줄 글의 태그나 코드 블록 처리가 틀림');
+  ok(!/<(b|i|script|img|details)\b|<!--/.test(sw.replace(/`[^`]*`|```[\s\S]*?```/g, '')), '태그가 남음');
+  ok(sw.includes('- [추적](https://evil.test/p.png)') && sw.includes('- [x][ref]') && !sw.includes('!['), '밖의 그림을 문서에 띄움');
+  const hw = (st) => generate({ type: 'hardware', ...st }).files;
+  const bom = hw({ bom: [{ part: 'A', link: 'https://x.test/a)<img src=y>' }, { part: 'B', link: 'https://x.test/b' }] })['hardware/BOM.md'];
+  ok(!bom.includes('<img') && bom.includes('[link](https://x.test/b)'), '구입 주소로 HTML 이 들어감');
+  ok(hw({ firmwareFiles: [{ file: 'a<b>.ino', does: 'x' }] })['README.md'].includes('| `a<b>.ino` | x |'), '코드 칸의 글자를 바꿈');
+}
+
 // 7. 빈 상태에서는 제목만 나온다
 for (const type of ['software', 'hardware']) {
   const out = generate({ type });
