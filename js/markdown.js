@@ -10,7 +10,8 @@
   // 만든 HTML 을 다시 치환하지 않습니다. 다시 치환하면 속성 안에 태그가 끼어들 수 있습니다.
   // 대괄호 안에는 대괄호를 받지 않습니다. 받으면 ![ 를 길게 되풀이한 글에서 화면이 멈춥니다.
   const INLINE = /<br>|&lt;|`([^`]+)`|!\[([^\[\]]*)\]\(([^)\s]+)\)|\[((?:!\[[^\[\]]*\]\([^)\s]+\)|[^\[\]])+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*/g;
-  function inlineMd(text, resolve) {
+  // page(주소): 미리보기에 있는 다른 파일이면 그 경로. 그런 링크는 누를 수 있게 data-file 을 붙입니다.
+  function inlineMd(text, resolve, page) {
     let out = '';
     let last = 0;
     for (const m of text.matchAll(INLINE)) {
@@ -20,9 +21,10 @@
       if (code != null) out += `<code>${esc(code)}</code>`;
       else if (src != null) out += `<img alt="${esc(alt)}" src="${esc(resolve(src) || '')}">`;
       else if (href != null) {
-        const open = /^https?:\/\//.test(href) ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">` : '<a>';
-        out += open + inlineMd(label, resolve) + '</a>';
-      } else if (bold != null) out += `<strong>${inlineMd(bold, resolve)}</strong>`;
+        const file = page && page(href);
+        const open = /^https?:\/\//.test(href) ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">` : file ? `<a href="#" data-file="${esc(file)}">` : '<a>';
+        out += open + inlineMd(label, resolve, page) + '</a>';
+      } else if (bold != null) out += `<strong>${inlineMd(bold, resolve, page)}</strong>`;
       else out += all === '<br>' ? '<br>' : '&lt;';
     }
     return out + esc(text.slice(last));
@@ -34,11 +36,11 @@
       .replace(/\|$/, '')
       .split(/(?<!\\)\|/)
       .map((c) => c.trim().replace(/\\\|/g, '|'));
-  function mdToHtml(md, resolve) {
+  function mdToHtml(md, resolve, page) {
     const lines = md.split('\n');
     const out = [];
     let i = 0;
-    const inl = (x) => inlineMd(x, resolve);
+    const inl = (x) => inlineMd(x, resolve, page);
     while (i < lines.length) {
       const line = lines[i];
       let m;
@@ -83,7 +85,7 @@
         }
         const body = (it) => {
           while (it.lines.length && !it.lines[it.lines.length - 1].trim()) it.lines.pop();
-          return it.lines.length === 1 && !/^`{3,}/.test(it.lines[0]) ? inl(it.lines[0]) : mdToHtml(it.lines.join('\n'), resolve);
+          return it.lines.length === 1 && !/^`{3,}/.test(it.lines[0]) ? inl(it.lines[0]) : mdToHtml(it.lines.join('\n'), resolve, page);
         };
         out.push(`<${ordered ? 'ol' : 'ul'}>${items.map((it) => `<li>${body(it)}</li>`).join('')}</${ordered ? 'ol' : 'ul'}>`);
       } else {

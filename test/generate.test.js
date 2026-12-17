@@ -10,6 +10,7 @@ const base = process.argv[2] || path.resolve(__dirname, '../..');
 const headings = (md) => md.split('\n').filter((l) => /^#{2,3} /.test(l) && !/^### \d+\. /.test(l)).map((l) => l.trim());
 let checks = 0;
 const ok = (cond, msg) => (assert.ok(cond, msg), checks++);
+const eqKeys = (files, want) => (assert.deepStrictEqual(Object.keys(files), want), checks++);
 
 for (const type of ['software', 'hardware']) {
   const out = generate(fixtures[type]);
@@ -171,12 +172,38 @@ checks += 4;
   const only = hw({ tests: tests.slice(0, 1) })['README.md'];
   ok(only.includes('## Test Results\n\nFull test records:') && !only.includes('| What I tested |'), '보정 측정만 있을 때 빈 표가 나옴');
 
-  // devlog 의 Result 에는 숫자가 있을 때만 링크가 붙는다
-  const devlog = [{ date: '2026-12-16', result: '1 m is about 4,701 pulses' }, { date: '2026-12-17', result: 'Working motor' }, { date: '2026-12-18', result: 'Wired HC-SR04 to D9 on the v2 board' }];
-  const log2 = hw({ tests, devlog })['docs/devlog.md'];
-  ok(log2.includes('- **Result** — 1 m is about 4,701 pulses ([test log](test-log.md))\n') && log2.includes('- **Result** — Working motor\n') && log2.includes('v2 board\n'), 'devlog 의 test-log 링크');
-  ok(!hw({ devlog })['docs/devlog.md'].includes('test-log'), '없는 파일로 가는 링크가 붙음');
-  ok(!generate({ type: 'software', devlog, tests }).files['docs/devlog.md'].includes('test-log'), '소프트웨어 프로젝트에 링크가 붙음');
+  // Result 에 숫자가 있어도, 측정 기록이 없는 날에는 링크가 붙지 않는다
+  ok(hw({ tests, devlog: [{ result: 'Soldered 3 boards' }] })['docs/devlog.md'].endsWith('- **Result** — Soldered 3 boards\n'), '기록이 없는 날에 링크가 붙음');
+}
+
+// 6-8. 측정 기록은 쓴 날만 파일이 되고, devlog 와 test-log 에서 찾아갈 수 있다
+{
+  const pasted = '## 엔코더 [첫] 동작 | `D2` (2026-12-16)\n\n### 펄스 수\n\n| | 1회 |\n|---|---|\n| 왼쪽 | 960 |\n\n\n바퀴 지름 65mm';
+  const devlog = [{ date: '2026-12-09', done: 'Bought parts' }, { date: '2026-12-16', result: 'Motor runs', record: pasted }, { record: 'L 10\nR 12' }];
+  const make = (st) => generate({ type: 'hardware', ...st }).files;
+  const files = make({ devlog });
+  eqKeys(files, ['README.md', 'docs/devlog.md', 'docs/measurements/week-02.md', 'docs/measurements/week-03.md', 'docs/test-log.md']);
+  ok(files['docs/measurements/week-02.md'] === '# Week 2 Measurements — 2026-12-16\n\nBack to [devlog](../devlog.md)\n\n' + pasted + '\n', '측정 파일의 모양이 바뀜');
+  ok(files['docs/measurements/week-03.md'].endsWith('\n\nL 10  \nR 12\n'), '표가 아닌 기록의 줄바꿈이 사라짐');
+  ok(files['docs/devlog.md'].includes('- **Result** — Motor runs\n- **Measurements** — [엔코더 첫 동작 `D2` (2026-12-16)](measurements/week-02.md)\n'), 'devlog 의 측정 링크');
+  ok(files['docs/devlog.md'].includes('## Week 3\n\n- **Measurements** — [Measurements](measurements/week-03.md)\n'), '제목이 없는 기록의 링크');
+  ok(files['docs/test-log.md'] === '# Test Log\n\n## Measurement Records\n\n| Week | Date | Record |\n|---|---|---|\n| 2 | 2026-12-16 | [엔코더 첫 동작 `D2` (2026-12-16)](measurements/week-02.md) |\n| 3 |   | [Measurements](measurements/week-03.md) |\n', 'test-log 의 측정 목록');
+  ok(files['README.md'].includes('## Test Results\n\nFull test records:'), '측정 기록만 있을 때 README 에 길이 없음');
+  ok(make({ devlog, tests: [{ what: 'Stop', result: '19 cm' }] })['docs/test-log.md'].includes('- **Result** — 19 cm\n\n## Measurement Records\n'), '시험 뒤에 측정 목록이 오지 않음');
+  // 코드 안의 # 은 제목이 아니고, 제목의 태그와 닫지 않은 코드 블록은 devlog 로 새지 않는다
+  const odd = make({ devlog: [{ record: '```\n# code\n```\n# <b>Real\n```\nopen' }] });
+  ok(odd['docs/devlog.md'].includes('[&lt;b>Real](measurements/week-01.md)') && odd['docs/measurements/week-01.md'].endsWith('## &lt;b>Real\n```\nopen\n```\n'), '이상한 기록이 다른 글을 바꿈');
+  // 소프트웨어 프로젝트에서는 쓰지 않는다. 종류를 바꿔도 적어 둔 기록은 남는다
+  const soft = generate({ type: 'software', devlog }).files;
+  ok(!Object.keys(soft).some((p) => p.includes('measurements') || p.includes('test-log')) && !Object.values(soft).join().includes('measurements/'), '소프트웨어 프로젝트에 측정 파일이 생김');
+}
+
+// 6-9. 빈 항목이 앞에 있어도 사진 설명의 번호가 제목과 같다
+{
+  const { compact } = require('../js/clean.js');
+  const st = { type: 'hardware', images: { p: { ext: 'jpg' } }, devlog: [{}, { date: '2026-12-16', photo: 'p' }] };
+  ok(generate(st).files['docs/devlog.md'].includes('![Week 1]'), '사진 설명의 번호가 제목과 다름');
+  ok(generate(compact(st)).files['docs/devlog.md'].includes('## Week 1 — 2026-12-16\n\n![Week 1](images/week-1.jpg)'), '저장할 때 사진 번호가 제목과 다름');
 }
 
 // 7. 빈 상태에서는 제목만 나온다

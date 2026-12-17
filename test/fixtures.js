@@ -51,6 +51,7 @@ const software = {
 const hardware = {
   ...common,
   type: 'hardware',
+  devlog: [...common.devlog, { date: '2026-03-21', done: 'Measured the pump', record: '## Pump flow (2026-03-21)\n\n### 5 tries\n\n| Try | ml |\n|---|---|\n| 1 | 46 |' }],
   name: 'Smart Plant Pot',
   heroImage: img('hero'),
   demoLink: 'https://example.com/video',

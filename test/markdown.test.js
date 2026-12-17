@@ -22,6 +22,9 @@ eq(html('[**굵게**](https://x.test/?a=1&b=2)'), `<p>${A}<strong>굵게</strong
 eq(html('**[글](https://x.test/?a=1&b=2)**'), `<p><strong>${A}글</a></strong></p>`);
 eq(html('[![그림](a.png)](https://x.test/?a=1&b=2)'), `<p>${A}<img alt="그림" src="blob:a"></a></p>`);
 eq(html('[글](docs/devlog.md)'), '<p><a>글</a></p>', '저장소 안의 주소는 누를 수 없는 글로 둔다');
+const linked = (md) => toHtml(md, () => undefined, (href) => (href === 'a.md' || href === '"x' ? href : ''));
+eq(linked('- **[글](a.md)**\n\n| [b](a.md) |\n|---|'), '<ul><li><strong><a href="#" data-file="a.md">글</a></strong></li></ul>\n<table><thead><tr><th><a href="#" data-file="a.md">b</a></th></tr></thead><tbody></tbody></table>', '미리보기에 있는 파일은 누를 수 있다');
+eq(linked('[글](b.md) [글]("x)'), '<p><a>글</a> <a href="#" data-file="&quot;x">글</a></p>');
 eq(html('[글](javascript:alert)'), '<p><a>글</a></p>');
 eq(html('`**그대로** [a](https://x.test)`'), '<p><code>**그대로** [a](https://x.test)</code></p>', '코드 안의 문법은 바꾸지 않는다');
 eq(html('| a | b |\n|---|---|\n| 1\\|2 | x<br>y |'), '<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>1|2</td><td>x<br>y</td></tr></tbody></table>');

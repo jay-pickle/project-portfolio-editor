@@ -13,7 +13,8 @@
   const AREA = /^(README\.md$|portfolio\.json$|cad\/README\.md$|docs\/|hardware\/)/;
   // 에디터가 만들 수 있는 파일의 전부. 이 밖의 이름은 올리지도 지우지도 않습니다.
   const IMAGE = /^(docs\/images\/(demo|architecture|system|(feature|build|week|run)-\d+)|hardware\/circuit)\.(png|jpg|gif)$/;
-  const OURS = (p) => IMAGE.test(p) || ['README.md', 'portfolio.json', 'cad/README.md', 'docs/devlog.md', 'docs/troubleshooting.md', 'docs/test-log.md', 'hardware/BOM.md', 'hardware/wiring.md'].includes(p);
+  const RECORD = /^docs\/measurements\/week-\d{2,3}\.md$/;
+  const OURS = (p) => IMAGE.test(p) || RECORD.test(p) || ['README.md', 'portfolio.json', 'cad/README.md', 'docs/devlog.md', 'docs/troubleshooting.md', 'docs/test-log.md', 'hardware/BOM.md', 'hardware/wiring.md'].includes(p);
   const MAX_PORTFOLIO = 2 * 1024 * 1024; // 보통 수십 KB 입니다. 이보다 크면 화면이 멈출 수 있어 받지 않습니다.
   const inArea = (tree) => Object.fromEntries(Object.entries(tree).filter(([p]) => AREA.test(p)));
 

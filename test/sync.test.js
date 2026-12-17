@@ -181,6 +181,25 @@ const walk = (dir, prefix = '') =>
     checks += 2;
   }
 
+  // 10-2-1. 측정 기록을 지우면 그 파일만 지우고, 같은 폴더에 학생이 둔 파일은 건드리지 않는다
+  {
+    const hub = fakeGitHub();
+    await hub.push({ 'docs/measurements/mine.md': 'student', 'docs/measurements/week-09.md': 'student' });
+    const gh = GitHubApi.create({ token: 'T', fetch: hub.fetch });
+    const state = { version: 1, type: 'hardware', images: {}, devlog: [{ done: 'a', record: '1' }, { done: 'b', record: '2' }] };
+    const save = async () => {
+      const known = (await Sync.load(gh, 'me/proj', 'main')).known;
+      const prep = await Sync.prepare(gh, { full: 'me/proj', branch: 'main', state, getImage, known });
+      await Sync.commit(gh, prep, { message: 'm' });
+      return Object.keys(hub.files()).filter((p) => p.startsWith('docs/measurements/')).sort();
+    };
+    eq(await save(), ['docs/measurements/mine.md', 'docs/measurements/week-01.md', 'docs/measurements/week-02.md', 'docs/measurements/week-09.md']);
+    eq((await Sync.load(gh, 'me/proj', 'main')).state, state, '측정 기록이 그대로 돌아오지 않음');
+    delete state.devlog[0].record;
+    eq(await save(), ['docs/measurements/mine.md', 'docs/measurements/week-02.md', 'docs/measurements/week-09.md'], '지운 기록의 파일만 지워야 함');
+    ok(!['docs/measurements/mine.md', 'docs/measurements/week-1.md', 'docs/measurements/week-01.md.x', 'docs/measurements/../week-01.md'].some(Sync.OURS), '측정 파일이 아닌 이름을 에디터의 것으로 봄');
+  }
+
   // 10-3. 학생이 직접 쓴 파일을 처음 덮어쓸 때 알린다. 템플릿 그대로인 파일은 알리지 않는다
   {
     const hub = fakeGitHub();

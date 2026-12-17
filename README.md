@@ -44,12 +44,14 @@
 |---|---|
 | `README.md` | 포트폴리오 본문 |
 | `docs/devlog.md`, `docs/troubleshooting.md` | 주차별 기록, 문제 해결 기록 |
+| `docs/measurements/week-NN.md` | 하드웨어 프로젝트만. 측정 기록을 쓴 날마다 하나 |
 | `docs/test-log.md`, `hardware/BOM.md`, `hardware/wiring.md`, `cad/README.md` | 하드웨어 프로젝트만 |
 | `docs/images/*`, `hardware/circuit.*` | 넣은 그림 |
 | `portfolio.json` | 쓴 내용 원본. 저장소에서 불러올 때 씁니다. |
 
 - 답을 쓰지 않은 항목은 파일과 제목을 만들지 않습니다.
-- 측정 기록은 `docs/test-log.md` 에 모읍니다. 「잰 값」에 마크다운 표를 붙이면 원래 모양대로 들어갑니다. README 의 Test Results 에는 목표와 통과 여부를 모두 채운 시험만 나오고, devlog 의 Result 에 숫자가 있으면 test-log 링크가 붙습니다.
+- 측정 기록은 측정한 날마다 파일 하나로 나눕니다. 「작업 기록」에서 그날의 「+ 측정 기록」에 수업자료에서 복사한 글을 붙이면 `docs/measurements/week-NN.md` 가 생기고, devlog 의 그 주와 `docs/test-log.md` 끝의 목록에 링크가 붙습니다. 번호는 devlog 의 Week 번호와 같아서, 중간에 기록을 끼우거나 순서를 바꾸면 파일 이름도 바뀝니다.
+- `docs/test-log.md` 에는 「시험 결과」를 씁니다. 「잰 값」에 붙인 마크다운 표도 원래 모양대로 들어갑니다(예전에 이렇게 쓴 기록을 위해 남겨 둡니다). README 의 Test Results 에는 목표와 통과 여부를 모두 채운 시험만 나옵니다.
 - 코드와 설정 파일(`src/`, `include/`, `platformio.ini`, `.gitignore`)은 만들지 않습니다.
 - 그림은 긴 쪽 1600픽셀로 줄이고 다시 그려 저장합니다. 사진에 들어 있는 위치 정보가 빠집니다. GIF 는 그대로 넣고, 10MB 까지 받습니다.
 

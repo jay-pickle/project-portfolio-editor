@@ -23,9 +23,10 @@
     return lines.some((l, i) => i > 0 && lines[i - 1].startsWith('|') && /^\|[ \t:|-]+\|$/.test(l) && l.includes('-'));
   };
   // 붙여 넣은 측정 기록을 원래 모양대로 둡니다. 문서의 나머지를 깨뜨릴 수 있는 것만 고칩니다.
-  //   제목: 시험 제목(##) 아래로 내립니다. 코드 블록: 닫지 않았으면 닫습니다.
+  //   제목: 가장 큰 제목이 base 단계가 되게 맞춥니다. 코드 블록: 닫지 않았으면 닫습니다.
   //   HTML 태그와 주석: 뒤의 글을 숨기거나 모양을 바꾸지 못하게 글자로 둡니다(<br> 과 <주소> 는 그대로).
-  function record(v) {
+  // title: 글에 처음 나온 제목, shaped: 제목이나 코드 블록이 있어 모양을 지켜야 하는 글인지
+  function record(v, base) {
     const parts = []; // { line, text: 코드 블록 밖의 글인지, level: 제목이면 1~6 }
     let fence = '';
     for (const raw of t(v).replace(/\r\n?/g, '\n').split('\n')) {
@@ -48,9 +49,10 @@
     }
     const top = Math.min(7, ...parts.filter((p) => p.level).map((p) => p.level));
     const plain = (line) => line.split(/(`+[^`]*`+)/).map((x, i) => (i % 2 ? x : x.replace(/<(?=[a-z/!?])(?!br ?\/?>|https?:)/gi, '&lt;'))).join('');
-    const out = parts.map((p) => (p.text ? (p.level ? '#'.repeat(Math.min(6, p.level - top + 3)) + ' ' : '') + plain(p.line) : p.line));
+    const out = parts.map((p) => (p.text ? (p.level ? '#'.repeat(Math.min(6, p.level - top + base)) + ' ' : '') + plain(p.line) : p.line));
     if (fence) out.push(fence);
-    return out.join('\n');
+    const head = parts.find((p) => p.level && t(p.line));
+    return { text: out.join('\n'), title: head ? plain(head.line) : '', shaped: parts.some((p) => p.level || !p.text) };
   }
   // 한 칸에 하나씩 쓴 항목 목록. 빈 칸은 뺍니다.
   const items = (v) => (Array.isArray(v) ? v : v == null ? [] : [v]).map((x) => (typeof x === 'string' ? x : '')).filter((x) => t(x));
@@ -137,26 +139,39 @@
     const altText = (v) => inline(v).replace(/[|\[\]]/g, ' ').replace(/\s+/g, ' ').trim();
     const img = (id, alt, from) => (byId[id] ? `![${altText(alt)}](${rel(from, byId[id])})` : '');
 
-    const devlog = filled(state.devlog, ['date', 'goal', 'done', 'result', 'problem', 'next', 'photo']);
+    const devlog = filled(state.devlog, ['date', 'goal', 'done', 'result', 'problem', 'next', 'photo', ...(hw ? ['record'] : [])]);
     const issues = filled(state.issues, ['title', 'summary', 'symptom', 'checks', 'cause', 'solution', 'beforeAfter', 'verification']);
     const features = filled(state.features, ['title', 'desc', 'image']);
 
     const tests = hw ? filled(state.tests, ['what', 'goal', 'setup', 'measured', 'result', 'changed']) : [];
 
+    // ---------- docs/measurements/week-NN.md ----------
+    // 측정 기록을 쓴 날만 파일이 생깁니다. 번호는 devlog 제목의 Week 번호와 같습니다.
+    const records = new Map(); // devlog 항목 → { week, date, title, name }
+    if (hw)
+      devlog.forEach((d, i) => {
+        if (!t(d.record)) return;
+        const week = i + 1;
+        const name = `week-${String(week).padStart(2, '0')}.md`;
+        const { text, title, shaped } = record(d.record, 2);
+        records.set(d, { week, date: d.date, title: altText(title) || 'Measurements', name });
+        files['docs/measurements/' + name] = `# Week ${week} Measurements${t(d.date) ? ' — ' + inline(d.date) : ''}\n\nBack to [devlog](../devlog.md)\n\n${shaped || hasTable(d.record) ? text : para(d.record)}\n`;
+      });
+
     // ---------- docs/devlog.md ----------
     if (devlog.length) {
       const out = ['# Devlog', ''];
       devlog.forEach((d, i) => {
-        const index = (state.devlog || []).indexOf(d);
         out.push(`## Week ${i + 1}${t(d.date) ? ' — ' + inline(d.date) : ''}`, '');
         const item = (label, v) => t(v) && out.push(`- **${label}** — ${inline(v)}`);
         item('Goal', d.goal);
         item('Done', d.done);
-        // 잰 숫자를 적은 날에는 자세한 측정 기록으로 가는 링크를 붙입니다. v2, D9 처럼 이름에 든 숫자는 빼고 봅니다.
-        item('Result', t(d.result) && tests.length && /(?<![A-Za-z0-9])\d/.test(d.result) ? inline(d.result) + ' ([test log](test-log.md))' : d.result);
+        item('Result', d.result);
+        const r = records.get(d);
+        if (r) out.push(`- **Measurements** — [${r.title}](measurements/${r.name})`);
         item('Problem', d.problem);
         item('Next', d.next);
-        const photo = img(d.photo, 'Week ' + (index + 1), 'docs/devlog.md');
+        const photo = img(d.photo, 'Week ' + (i + 1), 'docs/devlog.md');
         if (photo) out.push('', photo);
         out.push('');
       });
@@ -227,16 +242,16 @@
         ['# 3D Models', '', table(['File', 'Part', 'Qty', 'Print notes'], cad, [(r) => (t(r.file) ? '`' + cell(r.file) + '`' : ''), 'part', 'qty', 'notes'])].join('\n') + '\n';
     }
 
-    if (tests.length) {
+    if (tests.length || records.size) {
       const out = ['# Test Log', ''];
-      const records = []; // 빈 줄을 정리한 다음에 끼워 넣어, 붙여 넣은 글의 빈 줄을 그대로 둡니다
+      const pasted = []; // 빈 줄을 정리한 다음에 끼워 넣어, 붙여 넣은 글의 빈 줄을 그대로 둡니다
       tests.forEach((x, i) => {
         out.push(`## ${i + 1}. ${inline(x.what) || 'Untitled'}`, '');
         const item = (label, v) => t(v) && out.push(`- **${label}** — ${inline(v)}`);
         item('Goal', x.goal);
         item('Setup', x.setup);
         const lines = t(x.measured).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-        if (hasTable(x.measured)) out.push('', '\u0000' + (records.push(record(x.measured)) - 1) + '\u0000', '');
+        if (hasTable(x.measured)) out.push('', '\u0000' + (pasted.push(record(x.measured, 3).text) - 1) + '\u0000', '');
         else if (lines.length) {
           out.push('', table(['Try', 'Measured'], lines.map((l, k) => ({ n: String(k + 1), l })), ['n', 'l']), '');
         }
@@ -244,7 +259,11 @@
         item('What I changed after this test', x.changed);
         out.push('');
       });
-      files['docs/test-log.md'] = out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd().replace(/\u0000(\d+)\u0000/g, (m, k) => records[+k]) + '\n';
+      if (records.size) {
+        const row = [(r) => String(r.week), 'date', (r) => `[${r.title}](measurements/${r.name})`];
+        out.push('## Measurement Records', '', table(['Week', 'Date', 'Record'], [...records.values()], row));
+      }
+      files['docs/test-log.md'] = out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd().replace(/\u0000(\d+)\u0000/g, (m, k) => pasted[+k]) + '\n';
     }
 
     // ---------- README.md ----------
@@ -355,8 +374,8 @@
 
       // Test Results
       const T = [];
-      if (tests.length) {
-        // 목표와 통과 여부가 있는 시험만 표에 올립니다. 보정이나 튜닝 측정은 docs/test-log.md 에만 둡니다.
+      if (files['docs/test-log.md']) {
+        // 목표와 통과 여부가 있는 시험만 표에 올립니다. 나머지 측정은 docs/test-log.md 에서 찾아갑니다.
         const judged = tests.filter((x) => t(x.goal) && t(x.pass));
         if (judged.length) T.push(table(['What I tested', 'Goal', 'Result', 'Pass'], judged, ['what', 'goal', 'result', 'pass']), '');
         T.push('Full test records: [docs/test-log.md](docs/test-log.md)', '');

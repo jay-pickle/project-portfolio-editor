@@ -3,7 +3,7 @@
   'use strict';
   const SCHEMA = window.PORTFOLIO_SCHEMA;
   const Cloud = window.PortfolioCloud; // 로그인 · 저장소 · 저장 (js/cloud.js)
-  const { clean, imageType, LIMIT } = window.PortfolioClean;
+  const { clean, compact, imageType, LIMIT } = window.PortfolioClean;
   const MAX_GIF = 10 * 1024 * 1024;
   const MAX_SIDE = 1600; // 그림의 긴 쪽 최대 픽셀
 
@@ -33,6 +33,9 @@
   const pick = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v[state.type] : v);
   const visible = (x) => !x.only || x.only === state.type;
   const sections = () => SCHEMA.filter(visible);
+
+  // 만들어질 파일. 저장할 때처럼 빈 항목을 빼고 만들어야 미리보기의 번호가 저장한 파일과 같습니다.
+  const output = () => PortfolioGen.generate(compact(state));
 
   // ---------- 바뀜 알리기 ----------
   // 바뀔 때마다 cloud.js 에 알리고, cloud.js 가 이 컴퓨터에 자동저장합니다.
@@ -527,7 +530,7 @@
 
   // ---------- 저장하기 화면 ----------
   function exportView() {
-    const out = PortfolioGen.generate(state);
+    const out = output();
     const missing = [];
     if (!String(state.name || '').trim()) missing.push('프로젝트 이름');
     if (!String(state.oneLine || '').trim()) missing.push('한 줄 소개');
@@ -581,7 +584,7 @@
   function renderPreview() {
     const tabs = $('#file-tabs');
     const body = $('#preview');
-    const out = PortfolioGen.generate(state);
+    const out = output();
     const names = Object.keys(out.files);
     if (!names.includes(currentFile)) currentFile = 'README.md';
     // 파일 목록이 바뀔 때만 탭을 다시 만듭니다.
@@ -601,13 +604,24 @@
     const byPath = Object.create(null);
     out.images.forEach((im) => (byPath[im.path] = urls[im.id]));
     const dir = currentFile.split('/').slice(0, -1);
-    const resolve = (src) => {
+    const full = (src) => {
       const parts = dir.slice();
       for (const seg of src.split('/')) seg === '..' ? parts.pop() : parts.push(seg);
-      return byPath[parts.join('/')];
+      return parts.join('/');
     };
-    body.innerHTML = PortfolioMarkdown.toHtml(text, resolve);
+    body.innerHTML = PortfolioMarkdown.toHtml(text, (src) => byPath[full(src)], (href) => (names.includes(full(href)) ? full(href) : ''));
   }
+  // 문서 사이의 링크를 누르면 그 파일의 탭으로 갑니다.
+  $('#preview').addEventListener('click', (e) => {
+    const link = e.target.closest('a[data-file]');
+    if (!link) return;
+    e.preventDefault();
+    currentFile = link.dataset.file;
+    renderPreview();
+    $('#preview').scrollTop = 0;
+    const tab = $('#file-tabs [aria-selected="true"]');
+    if (tab) (tab.scrollIntoView({ block: 'nearest', inline: 'nearest' }), tab.focus({ preventScroll: true }));
+  });
 
   // ---------- cloud.js 와 주고받는 것 ----------
   // 에디터의 내용을 통째로 바꿉니다. next 는 clean 을 거친 내용, images 는 Map(그림 id → Blob) 입니다.
@@ -626,7 +640,7 @@
   }
 
   async function copyAiPrompt() {
-    const readme = PortfolioGen.generate(state).files['README.md'];
+    const readme = output().files['README.md'];
     const text =
       '아래는 내가 쓴 프로젝트 포트폴리오(README)입니다. 내용과 구조, 제목은 바꾸지 말고 영어 문법과 어색한 표현만 고쳐 주세요. ' +
       '고친 곳마다 무엇을 왜 고쳤는지 한국어로 짧게 알려 주세요. 내가 쓰지 않은 내용을 더하지 마세요.\n\n' +

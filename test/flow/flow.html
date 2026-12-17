@@ -313,6 +313,38 @@ const CASES = {
     ok(!A.d.querySelector('dialog'), '로그아웃한 탭에 저장 창이 남음');
     eq([(await drafts()).filter((d) => d.login === 'alice').length, (await imageKeys()).length], [0, 0], '지우기로 한 초안이 남음');
   },
+  async '측정 기록: 쓴 날만 열고, 미리보기에서 링크로 오가고, 파일로 저장된다'() {
+    await control({ push: { repo: 'alice/p9', files: { 'src/main.js': 'code' } } });
+    await A.login();
+    await A.click('alice/p9');
+    await A.editor();
+    await A.click('하드웨어');
+    await A.click('작업 기록');
+    const add = () => A.d.querySelector('#form .field[data-key="devlog"] .add-btn').click();
+    add(); // 비워 둔 기록은 번호에 들어가지 않는다
+    add();
+    const item = () => A.d.querySelectorAll('#form .field[data-key="devlog"] .item')[1];
+    ok(!item().querySelector('textarea.mono'), '버튼을 누르기 전에 측정 기록 칸이 열려 있음');
+    [...item().querySelectorAll('button')].find((b) => b.textContent === '+ 측정 기록').click();
+    const box = item().querySelector('textarea.mono');
+    eq(A.d.activeElement === box, true, '연 칸에 커서가 가지 않음');
+    box.value = '## Encoder\n\n| a | b |\n|---|---|\n| 1 | 2 |';
+    box.dispatchEvent(new A.w.Event('input', { bubbles: true }));
+    const tab = (name) => A.until('탭 ' + name, (d) => d.querySelector('#file-tabs [aria-selected="true"]').dataset.file === name);
+    const link = async (text) => (await A.until('링크 ' + text, (d) => [...d.querySelectorAll('#preview a[data-file]')].find((a) => a.textContent === text))).click();
+    (await A.until('devlog 탭', (d) => d.querySelector('#file-tabs [data-file="docs/devlog.md"]'))).click();
+    await link('Encoder');
+    await tab('docs/measurements/week-01.md');
+    ok(A.d.querySelector('#preview table') && !A.w.location.hash, '측정 파일의 미리보기가 잘못됨');
+    await link('devlog');
+    await tab('docs/devlog.md');
+    await A.saved();
+    await A.save();
+    await A.click('저장');
+    await A.hub('GitHub 에 저장됨');
+    const { files } = (await control()).repos['alice/p9'];
+    ok(files['docs/measurements/week-01.md'].includes('| 1 | 2 |') && files['docs/devlog.md'].includes('(measurements/week-01.md)') && files['docs/test-log.md'].includes('(measurements/week-01.md)'), '측정 파일이 올라가지 않음');
+  },
 };
 
 (async () => {
