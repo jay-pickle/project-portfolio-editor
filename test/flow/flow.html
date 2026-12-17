@@ -345,6 +345,19 @@ const CASES = {
     const { files } = (await control()).repos['alice/p9'];
     ok(files['docs/measurements/week-01.md'].includes('| 1 | 2 |') && files['docs/devlog.md'].includes('(measurements/week-01.md)') && files['docs/test-log.md'].includes('(measurements/week-01.md)'), '측정 파일이 올라가지 않음');
   },
+  async '모든 저장소에 앱을 설치했으면 바로 열지 않고 범위를 줄이라고 알린다'() {
+    await control({ wide: true });
+    await A.open();
+    await A.title('포트폴리오 저장소를 고릅니다');
+    const note = await A.until('설치 범위 안내', (d) => [...d.querySelectorAll('#gate .notice')].find((n) => n.innerText.includes('모든 저장소')));
+    ok(note.innerText.includes('Only select repositories'), '고칠 방법을 알리지 않음');
+    eq(note.querySelector('a.btn').getAttribute('href'), 'https://github.com/settings/installations/1', '설치 설정 주소가 틀림');
+    await control({ wide: false });
+    note.querySelector('button').click();
+    await A.until('안내가 사라짐', (d) => !d.querySelector('#gate').innerText.includes('모든 저장소'));
+    await A.open();
+    await A.editor();
+  },
 };
 
 (async () => {

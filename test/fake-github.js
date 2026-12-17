@@ -40,7 +40,7 @@ function fakeGitHub() {
     assert.strictEqual(init.headers.Authorization, 'Bearer T');
     assert.strictEqual(init.cache, 'no-store', '브라우저 캐시를 쓰면 방금 올린 커밋이 보이지 않음');
     if (m === 'GET' && p === '/commits/main') return head ? json(200, { sha: head, commit: { tree: { sha: commits.get(head).tree }, committer: { date: '2026-12-16T00:00:00Z' } } }) : json(409, { message: 'Git Repository is empty.' });
-    if (m === 'GET' && p.startsWith('/git/trees/')) return json(200, { tree: Object.entries(trees.get(p.split('/')[3])).map(([path, sha]) => ({ path, sha, type: 'blob' })), truncated: !!hub.truncated });
+    if (m === 'GET' && p.startsWith('/git/trees/')) return json(200, { tree: Object.entries(trees.get(p.split('/')[3])).map(([path, sha]) => ({ path, sha, type: 'blob', size: blobs.get(sha).length })), truncated: !!hub.truncated });
     if (m === 'GET' && p.startsWith('/git/blobs/')) {
       const bytes = blobs.get(p.split('/')[3]);
       return { ok: true, status: 200, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };

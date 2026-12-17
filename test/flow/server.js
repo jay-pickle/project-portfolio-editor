@@ -40,7 +40,7 @@ async function api(req, res, p) {
   const show = (full) => ({ id: world.repos[full].id, full_name: full, private: true, default_branch: 'main', permissions: { push: true }, pushed_at: '2026' });
   const mine = Object.keys(world.repos).filter((f) => f.startsWith(me + '/'));
   if (p === '/user') return json(200, { id: world.users[me], login: me, email: me + '@private.test' });
-  if (p === '/user/installations') return json(200, { installations: [{ id: 1 }] });
+  if (p === '/user/installations') return json(200, { installations: [world.wide ? { id: 1, repository_selection: 'all', account: { login: me }, html_url: 'https://github.com/settings/installations/1' } : { id: 1, repository_selection: 'selected' }] });
   if (p.startsWith('/user/installations/')) return json(200, { repositories: mine.map(show) });
   const m = /^\/repos\/([^/]+\/[^/]+)(.*)$/.exec(p);
   if (!m || !mine.includes(m[1])) return json(404, { message: 'Not Found' });
@@ -54,7 +54,7 @@ async function api(req, res, p) {
 async function control(req, res) {
   const c = JSON.parse((await read(req)) || '{}');
   if (c.reset) await reset();
-  for (const k of ['account', 'down', 'slow', 'noLogin']) if (k in c) world[k] = c[k];
+  for (const k of ['account', 'down', 'slow', 'noLogin', 'wide']) if (k in c) world[k] = c[k];
   if (c.expire) world.tokens.clear();
   if (c.push && !world.repos[c.push.repo]) world.repos[c.push.repo] = { id: 200 + ++world.n, hub: fakeGitHub() };
   if (c.push) await world.repos[c.push.repo].hub.push(c.push.files);

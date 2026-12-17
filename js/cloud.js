@@ -16,7 +16,7 @@
   let app = null; // app.js 가 넘겨 준 창구
   let el = null;
   let me = null; // 로그인한 계정 { id, login }
-  let repos = { viaApp: true, repos: [] };
+  let repos = { viaApp: true, repos: [], wide: [] };
   let work = null; // 지금 연 초안 (js/drafts.js 의 초안 한 건)
   let release = null; // 연 저장소의 잠금을 푸는 함수
   let busy = null; // GitHub 에 저장하는 중이면 화면에 보일 글
@@ -163,6 +163,7 @@
     screen(
       moving ? '초안을 옮길 저장소를 고릅니다' : '포트폴리오 저장소를 고릅니다',
       notice && el('div', { class: 'notice' }, notice),
+      wideNotice(),
       moving && el('p', {}, el('strong', {}, moving.repo), ' 에서 쓰던 초안을 고른 저장소로 옮깁니다. ', el('button', { type: 'button', class: 'link-btn', onclick: () => chooseScreen() }, '옮기지 않기')),
       list.length > 0 &&
         el(
@@ -184,6 +185,18 @@
       list.length ? el('details', { class: 'more' }, el('summary', {}, '목록에 없는 저장소를 쓰려면'), steps) : steps
     );
   }
+  // 「All repositories」로 설치했으면, 포트폴리오 저장소만 고르도록 바꾸라고 알립니다.
+  // 그대로 두면 로그인이 새어 나갔을 때 그 계정의 다른 저장소까지 고치거나 지울 수 있습니다.
+  const wideNotice = () =>
+    (repos.wide || []).map((w) =>
+      el(
+        'div',
+        { class: 'notice' },
+        el('p', {}, el('strong', {}, (w.account || '이 계정') + ' 의 모든 저장소'), '에 앱이 설치되어 있습니다. 에디터는 포트폴리오 저장소 하나만 있으면 됩니다.'),
+        el('p', {}, '설치 설정에서 「Only select repositories」를 고르고 포트폴리오 저장소만 남긴 뒤 Save 를 누릅니다. 돌아와서 「다시 확인」을 누릅니다.'),
+        el('div', { class: 'row' }, w.url && el('a', { class: 'btn', href: w.url, target: '_blank', rel: 'noopener noreferrer' }, '설치 설정 열기'), el('button', { type: 'button', class: 'btn', onclick: () => enter({ choose: true }) }, '다시 확인'))
+      )
+    );
   async function dropDraft(d) {
     const ok = await modal('초안을 지울까요?', () => [el('p', {}, el('strong', {}, d.repo), ' 의 초안을 이 컴퓨터에서 지웁니다. 되돌릴 수 없습니다.')], [{ key: true, label: '지우기', danger: true }, { key: null, label: '취소' }]);
     if (ok) await store.remove(d.id).catch((e) => app.toast(explain(e)));
@@ -248,7 +261,8 @@
     const saveTo = Auth.takeSaveTo();
     if (saveTo && usable(saveTo)) return openRepo(usable(saveTo), { save: true });
     const last = readLast();
-    const found = !choose && last && last.login === me.login && usable(last.id);
+    // 모든 저장소에 설치되어 있으면 바로 열지 않고, 고르는 화면에서 설치 범위를 줄이라고 알립니다.
+    const found = !choose && !(repos.wide || []).length && last && last.login === me.login && usable(last.id);
     return found ? openRepo(found) : chooseScreen({ notice });
   }
 

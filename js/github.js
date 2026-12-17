@@ -105,12 +105,17 @@
         } catch (e) {
           if (![403, 404].includes(e.status)) throw e;
           const mine = await pages('/user/repos?affiliation=owner&sort=pushed');
-          return { viaApp: false, repos: mine.map(slim) };
+          return { viaApp: false, repos: mine.map(slim), wide: [] };
         }
         const lists = await pool(installs, 3, (i) => pages('/user/installations/' + i.id + '/repositories', 'repositories'));
         const repos = lists.flat().map(slim);
         repos.sort((a, b) => (a.pushedAt < b.pushedAt ? 1 : -1));
-        return { viaApp: true, repos };
+        // wide: 「All repositories」로 설치한 계정. 에디터가 그 계정의 모든 저장소를 고칠 수 있게 되어 있습니다.
+        // url 은 그 설치의 설정 화면(포트폴리오 저장소만 고르도록 바꾸는 곳)입니다.
+        const wide = installs
+          .filter((i) => i.repository_selection === 'all')
+          .map((i) => ({ account: (i.account && i.account.login) || '', url: /^https:\/\/github\.com\/[^\s"'<>]+$/.test(i.html_url || '') ? i.html_url : null }));
+        return { viaApp: true, repos, wide };
       },
 
       repo: async (full) => slim(await call('GET', '/repos/' + full)),
@@ -121,15 +126,16 @@
         try {
           commit = await call('GET', '/repos/' + full + '/commits/' + encodeURIComponent(branch));
         } catch (e) {
-          if (e.status === 409 || (e.status === 404 && /empty/i.test(e.message))) return { empty: true, head: null, treeSha: null, tree: {} };
+          if (e.status === 409 || (e.status === 404 && /empty/i.test(e.message))) return { empty: true, head: null, treeSha: null, tree: {}, sizes: {} };
           throw e;
         }
         const data = await call('GET', '/repos/' + full + '/git/trees/' + commit.commit.tree.sha + '?recursive=1');
         // 일부만 온 목록으로 저장하면 있는 파일을 없는 것으로 보고 덮어씁니다.
         if (data.truncated) throw new GitHubError(-1, '저장소에 파일이 너무 많아 열 수 없습니다. node_modules 같은 폴더가 올라가 있으면 지워 주세요.');
         const tree = {};
-        for (const t of data.tree) if (t.type === 'blob') tree[t.path] = t.sha;
-        return { empty: false, head: commit.sha, date: (commit.commit.committer && commit.commit.committer.date) || null, treeSha: commit.commit.tree.sha, tree };
+        const sizes = {}; // 경로: 바이트 수. 받기 전에 크기를 보고, 너무 큰 파일은 받지 않습니다.
+        for (const t of data.tree) if (t.type === 'blob') (tree[t.path] = t.sha), (sizes[t.path] = typeof t.size === 'number' ? t.size : null);
+        return { empty: false, head: commit.sha, date: (commit.commit.committer && commit.commit.committer.date) || null, treeSha: commit.commit.tree.sha, tree, sizes };
       },
 
       blob: (full, sha) => call('GET', '/repos/' + full + '/git/blobs/' + sha, null, true),

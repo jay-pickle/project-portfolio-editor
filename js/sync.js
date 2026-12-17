@@ -16,6 +16,11 @@
   const RECORD = /^docs\/measurements\/week-\d{2,3}\.md$/;
   const OURS = (p) => IMAGE.test(p) || RECORD.test(p) || ['README.md', 'portfolio.json', 'cad/README.md', 'docs/devlog.md', 'docs/troubleshooting.md', 'docs/test-log.md', 'hardware/BOM.md', 'hardware/wiring.md'].includes(p);
   const MAX_PORTFOLIO = 2 * 1024 * 1024; // 보통 수십 KB 입니다. 이보다 크면 화면이 멈출 수 있어 받지 않습니다.
+  // 에디터가 올리는 그림은 GIF 10MB, 사진은 긴 쪽 1600픽셀이라 이보다 작습니다.
+  // 누군가 그림 이름으로 큰 파일을 올려 두면 받다가 화면이 멈추므로, 받기 전에 크기를 봅니다.
+  const MAX_IMAGE = 15 * 1024 * 1024;
+  // 저장소 목록에 적힌 크기가 한도를 넘는지. 크기를 모르면(옛 응답) 받아 본 뒤에 다시 봅니다.
+  const tooBig = (snap, path, max) => !!(snap.sizes && snap.sizes[path] > max);
   const inArea = (tree) => Object.fromEntries(Object.entries(tree).filter(([p]) => AREA.test(p)));
 
   // 템플릿 저장소에 들어 있는 자리 표시 파일의 blob 해시(템플릿의 모든 커밋에서 모음).
@@ -133,6 +138,7 @@
     const result = { head: snap.head, known, state: null, images: [], lost: 0 };
     const sha = snap.tree['portfolio.json'];
     if (!sha) return result;
+    if (tooBig(snap, 'portfolio.json', MAX_PORTFOLIO)) throw new Error('저장소의 portfolio.json 이 너무 커서 열 수 없습니다.');
     const raw = await gh.blob(full, sha);
     if (raw.length > MAX_PORTFOLIO) throw new Error('저장소의 portfolio.json 이 너무 커서 열 수 없습니다.');
     let { state } = parsePortfolio(raw);
@@ -141,13 +147,14 @@
     const placed = Gen.planImages(state).placed;
     for (const im of placed) {
       const blobSha = snap.tree[im.path];
-      if (!blobSha) {
+      // 너무 큰 파일은 받지 않고 없는 그림으로 봅니다.
+      if (!blobSha || tooBig(snap, im.path, MAX_IMAGE)) {
         result.lost++;
         continue;
       }
       const bytes = await gh.blob(full, blobSha);
       // 그림이 아닌 파일이 그림 이름으로 들어 있으면 쓰지 않습니다.
-      if (imageType && imageType(bytes) !== state.images[im.id].ext) {
+      if (bytes.length > MAX_IMAGE || (imageType && imageType(bytes) !== state.images[im.id].ext)) {
         result.lost++;
         continue;
       }
@@ -163,10 +170,12 @@
     let prevManaged = [];
     const inRepo = {};
     if (snap.tree['portfolio.json']) {
+      // 너무 크면 열 때처럼 멈춥니다. 무엇을 지울지 모르는 채로 저장하지 않습니다.
+      if (tooBig(snap, 'portfolio.json', MAX_PORTFOLIO)) throw new Error('저장소의 portfolio.json 이 너무 커서 열 수 없습니다.');
       try {
         const prev = parsePortfolio(await gh.blob(full, snap.tree['portfolio.json']));
         prevManaged = prev.managed;
-        for (const im of Gen.planImages(prev.state).placed) if (snap.tree[im.path]) inRepo[im.id] = snap.tree[im.path];
+        for (const im of Gen.planImages(prev.state).placed) if (snap.tree[im.path] && !tooBig(snap, im.path, MAX_IMAGE)) inRepo[im.id] = snap.tree[im.path];
       } catch (e) {
         if ('status' in e) throw e; // 연결 문제. 모르는 채로 저장하지 않습니다
         /* 내용이 망가져 읽을 수 없으면 지울 파일이 없는 것으로 봅니다 */
@@ -177,7 +186,7 @@
       if (bytes || !inRepo[id]) return bytes;
       // 이 컴퓨터에서 사라진 그림은 저장소의 것을 씁니다. 그림이 아닌 파일이면 쓰지 않습니다.
       const kept = await gh.blob(full, inRepo[id]);
-      return !imageType || imageType(kept) === state.images[id].ext ? kept : null;
+      return kept.length <= MAX_IMAGE && (!imageType || imageType(kept) === state.images[id].ext) ? kept : null;
     });
     const leftovers = templateLeftovers(snap.tree, built.files).filter((p) => !built.missing.includes(p));
     const plan = (withLeftovers) => planChanges({ files: built.files, shas: built.shas, remote: snap.tree, prevManaged, extraDeletes: withLeftovers ? leftovers : [] });
@@ -211,5 +220,5 @@
     }
   }
 
-  return { AREA, OURS, TEMPLATE_FILES, ConflictError, gitSha, buildFiles, planChanges, templateLeftovers, findConflicts, parsePortfolio, load, prepare, commit, inArea };
+  return { AREA, OURS, MAX_IMAGE, MAX_PORTFOLIO, TEMPLATE_FILES, ConflictError, gitSha, buildFiles, planChanges, templateLeftovers, findConflicts, parsePortfolio, load, prepare, commit, inArea };
 });

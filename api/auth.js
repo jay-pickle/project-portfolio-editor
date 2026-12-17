@@ -53,16 +53,21 @@ module.exports = async function handler(req, res) {
   }
   if (!originHost || originHost !== host) return send(403, { error: 'bad_origin' });
 
+  // 화면은 늘 JSON 으로 보냅니다. 다른 형식(폼 등)은 받지 않습니다.
+  if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) return send(415, { error: 'unsupported_media_type' });
+
   let body;
   try {
     body = await readBody(req);
   } catch (e) {
     return send(400, { error: 'bad_request' });
   }
-  const str = (v) => (typeof v === 'string' && v.length > 0 && v.length < 600 ? v : null);
-  const code = str(body.code);
-  const codeVerifier = str(body.codeVerifier);
-  const redirectUri = str(body.redirectUri);
+  // 정해진 모양이 아니면 GitHub 에 묻지 않고 바로 돌려보냅니다. 아무 값이나 보내 GitHub 을 대신 두드리게 하지 못합니다.
+  //   code: GitHub 이 준 승인 코드(영문·숫자), codeVerifier: js/auth.js 가 만든 값(RFC 7636, 43~128자)
+  const str = (v, re) => (typeof v === 'string' && re.test(v) ? v : null);
+  const code = str(body.code, /^[A-Za-z0-9_-]{1,64}$/);
+  const codeVerifier = str(body.codeVerifier, /^[A-Za-z0-9._~-]{43,128}$/);
+  const redirectUri = str(body.redirectUri, /^https?:\/\/[^\s]{1,200}$/);
   if (!code || !codeVerifier || !redirectUri) return send(400, { error: 'bad_request' });
   // 이 사이트의 첫 화면으로 돌아오는 로그인만 바꿔 줍니다.
   if (redirectUri !== new URL(req.headers.origin).origin + '/') return send(400, { error: 'bad_redirect' });

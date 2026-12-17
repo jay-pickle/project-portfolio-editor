@@ -232,6 +232,34 @@ const walk = (dir, prefix = '') =>
     checks++;
   }
 
+  // 10-6. 너무 큰 파일은 받지 않는다: 그림은 없는 것으로 보고, portfolio.json 은 열지 않는다
+  {
+    const hub = fakeGitHub();
+    const gh = GitHubApi.create({ token: 'T', fetch: hub.fetch });
+    await hub.push({ 'README.md': '# x\n' });
+    const done = await Sync.commit(gh, await Sync.prepare(gh, { full: 'me/proj', branch: 'main', state: fixtures.software, getImage, known: {} }), { message: 'a' });
+    const hero = { id: fixtures.software.heroImage };
+    const heroPath = Object.keys(hub.files()).find((p) => p.startsWith('docs/images/demo.'));
+    await hub.push({ [heroPath]: new Uint8Array(Sync.MAX_IMAGE + 1) });
+    const huge = hub.files()[heroPath];
+    const at = hub.log.length;
+    const big = await Sync.load(gh, 'me/proj', 'main');
+    eq(big.lost, 1, '큰 그림을 없는 그림으로 보지 않음');
+    ok(!big.images.some((im) => im.id === hero.id), '큰 그림을 씀');
+    ok(!hub.log.slice(at).includes('GET /git/blobs/' + huge), '큰 그림을 받음');
+    // 이 컴퓨터에 그림이 없어도 저장소의 큰 파일을 받아 쓰지 않는다
+    const at2 = hub.log.length;
+    const prep = await Sync.prepare(gh, { full: 'me/proj', branch: 'main', state: fixtures.software, getImage: async (id) => (id === hero.id ? null : getImage(id)), known: done.known });
+    ok(prep.built.missing.includes(heroPath), '큰 그림을 저장할 그림으로 씀');
+    ok(!hub.log.slice(at2).includes('GET /git/blobs/' + huge), '저장 준비에서 큰 그림을 받음');
+    await hub.push({ 'portfolio.json': new Uint8Array(Sync.MAX_PORTFOLIO + 1) });
+    const at3 = hub.log.length;
+    await assert.rejects(Sync.load(gh, 'me/proj', 'main'), /너무 커서/);
+    await assert.rejects(Sync.prepare(gh, { full: 'me/proj', branch: 'main', state: fixtures.software, getImage, known: done.known }), /너무 커서/);
+    ok(!hub.log.slice(at3).some((l) => l.startsWith('GET /git/blobs/')), '큰 portfolio.json 을 받음');
+    checks += 2;
+  }
+
   // 11. 토큰이 끝났으면 401 이 그대로 올라온다
   {
     const gh = GitHubApi.create({ token: 'T', fetch: async () => ({ ok: false, status: 401, json: async () => ({ message: 'Bad credentials' }) }) });
@@ -239,6 +267,23 @@ const walk = (dir, prefix = '') =>
     const off = GitHubApi.create({ token: 'T', fetch: async () => Promise.reject(new TypeError('network')) });
     await assert.rejects(off.user(), (e) => e.status === 0);
     checks += 2;
+  }
+
+  // 11-2. 「All repositories」로 설치한 계정을 알려 준다
+  {
+    const installs = [
+      { id: 1, repository_selection: 'all', account: { login: 'kim' }, html_url: 'https://github.com/settings/installations/1' },
+      { id: 2, repository_selection: 'selected', account: { login: 'club' }, html_url: 'https://github.com/organizations/club/settings/installations/2' },
+      { id: 3, repository_selection: 'all', account: { login: 'odd' }, html_url: 'javascript:alert(1)' },
+    ];
+    const fetch = async (url) => {
+      const p = new URL(url).pathname;
+      const data = p === '/user/installations' ? { installations: installs } : { repositories: [{ id: Number(p.split('/')[3]), full_name: 'x/r' + p.split('/')[3], private: true, default_branch: 'main', permissions: { push: true } }] };
+      return { ok: true, status: 200, json: async () => data };
+    };
+    const got = await GitHubApi.create({ token: 'T', fetch }).repos();
+    eq(got.wide, [{ account: 'kim', url: 'https://github.com/settings/installations/1' }, { account: 'odd', url: null }], '모든 저장소에 설치한 계정을 알려 주지 않음');
+    eq(got.repos.length, 3);
   }
 
   // 12. 토큰 교환 함수
@@ -253,11 +298,11 @@ const walk = (dir, prefix = '') =>
     eq((await run({ method: 'GET' })).status, 500, '설정이 없으면 500');
     Object.assign(process.env, env);
     eq(await run({ method: 'GET' }), { status: 200, body: { clientId: 'Iv1.test', appSlug: 'my-app' } });
-    const post = { method: 'POST', body: { code: 'abc', codeVerifier: 'v'.repeat(43), redirectUri: 'https://x.test/' } };
-    eq((await run({ ...post, headers: { host: 'x.test', origin: 'https://evil.test' } })).status, 403, '다른 사이트의 요청을 받음');
-    eq((await run({ ...post, headers: { host: 'x.test' } })).status, 403, 'Origin 없는 요청을 받음');
-    eq((await run({ method: 'POST', body: { code: 'abc' }, headers: { host: 'x.test', origin: 'https://x.test' } })).status, 400);
-    const from = { host: 'x.test', origin: 'https://x.test' };
+    const from = { host: 'x.test', origin: 'https://x.test', 'content-type': 'application/json' };
+    const post = { method: 'POST', body: { code: '0123456789abcdef0123', codeVerifier: 'v'.repeat(43), redirectUri: 'https://x.test/' } };
+    eq((await run({ ...post, headers: { host: 'x.test', origin: 'https://evil.test', 'content-type': 'application/json' } })).status, 403, '다른 사이트의 요청을 받음');
+    eq((await run({ ...post, headers: { host: 'x.test', 'content-type': 'application/json' } })).status, 403, 'Origin 없는 요청을 받음');
+    eq((await run({ method: 'POST', body: { code: '0123456789abcdef0123' }, headers: from })).status, 400);
     eq((await run({ ...post, body: { ...post.body, redirectUri: 'https://evil.test/' }, headers: from })).status, 400, '다른 사이트로 돌아오는 로그인을 받음');
     // 객체가 아닌 본문: 오류로 죽거나 멈추지 않는다. Vercel 처럼 본문을 이미 읽은 경우도 확인한다.
     const { Readable } = require('stream');
@@ -268,13 +313,21 @@ const walk = (dir, prefix = '') =>
     await new Promise((r) => spent.on('end', r));
     eq((await run(Object.assign(spent, { method: 'POST', headers: from }))).status, 400, '이미 읽은 본문을 기다리며 멈춤');
     const realFetch = global.fetch;
+    // 모양이 틀린 값과 JSON 이 아닌 요청은 GitHub 에 묻지 않고 돌려보낸다
+    let asked = 0;
+    global.fetch = async () => (asked++, { json: async () => ({}) });
+    eq((await run({ ...post, headers: { ...from, 'content-type': 'text/plain' } })).status, 415, 'JSON 이 아닌 요청을 받음');
+    eq((await run({ ...post, headers: { host: 'x.test', origin: 'https://x.test' } })).status, 415, '형식 없는 요청을 받음');
+    for (const bad of [{ code: 'a b' }, { code: 'x'.repeat(65) }, { code: 'ab<c' }, { codeVerifier: 'v'.repeat(42) }, { codeVerifier: 'v'.repeat(129) }, { codeVerifier: 'v'.repeat(42) + '!' }, { redirectUri: 'javascript:alert(1)' }])
+      eq((await run({ ...post, body: { ...post.body, ...bad }, headers: from })).status, 400, '모양이 틀린 값: ' + JSON.stringify(bad));
+    eq(asked, 0, '모양이 틀린 값으로 GitHub 에 물음');
     let sent;
     global.fetch = async (url, init) => ((sent = { url, body: JSON.parse(init.body) }), { json: async () => ({ access_token: 'ghu_1', expires_in: 28800, refresh_token: 'ghr_secret' }) });
-    const good = await run({ ...post, headers: { host: 'x.test', origin: 'https://x.test' } });
+    const good = await run({ ...post, headers: from });
     eq(good, { status: 200, body: { token: 'ghu_1', expiresIn: 28800 } }, '갱신 토큰이 브라우저로 나가면 안 됨');
-    eq(sent, { url: 'https://github.com/login/oauth/access_token', body: { client_id: 'Iv1.test', client_secret: 'shh', code: 'abc', code_verifier: 'v'.repeat(43), redirect_uri: 'https://x.test/' } });
+    eq(sent, { url: 'https://github.com/login/oauth/access_token', body: { client_id: 'Iv1.test', client_secret: 'shh', code: '0123456789abcdef0123', code_verifier: 'v'.repeat(43), redirect_uri: 'https://x.test/' } });
     global.fetch = async () => ({ json: async () => ({ error: 'bad_verification_code' }) });
-    eq(await run({ ...post, headers: { host: 'x.test', origin: 'https://x.test' } }), { status: 400, body: { error: 'bad_verification_code' } });
+    eq(await run({ ...post, headers: from }), { status: 400, body: { error: 'bad_verification_code' } });
     global.fetch = realFetch;
   }
 
