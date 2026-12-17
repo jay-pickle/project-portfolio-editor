@@ -398,6 +398,10 @@ const CASES = {
         // 목록마다 항목을 하나씩 더하고, 버튼을 눌러야 열리는 칸도 엽니다
         A.d.querySelectorAll('#form .add-btn').forEach((b) => !b.disabled && b.click());
         A.d.querySelectorAll('#form .optional-row button').forEach((b) => b.click());
+        // 고르는 칸은 「직접 입력」을 골라 그 칸의 예시도 봅니다
+        const choice = A.d.querySelector('#form .choice select');
+        if (choice) (choice.value = '__other'), choice.dispatchEvent(new A.w.Event('change', { bubbles: true }));
+        if (choice) ok(A.d.querySelector('#form .choice input[type=text]'), '직접 입력 칸이 열리지 않음');
         english(A.d, type + ' · ' + name);
         for (const o of A.d.querySelectorAll('#form option')) ok(!/[가-힣]/.test(o.textContent), '고르는 칸에 한국어: ' + o.textContent);
       }

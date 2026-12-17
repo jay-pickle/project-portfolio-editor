@@ -318,7 +318,7 @@
       'div',
       { class: 'choice' },
       select,
-      custom && el('input', { type: 'text', maxlength: LIMIT.text, 'aria-label': pick(def.label) + say(' 직접 입력', ' (type it)'), placeholder: def.otherHint || '', value, oninput: (e) => ((target[def.key] = e.target.value), changed()) })
+      custom && el('input', { type: 'text', maxlength: LIMIT.text, 'aria-label': pick(def.label) + say(' 직접 입력', ' (type it)'), placeholder: pick(def.otherHint) || '', value, oninput: (e) => ((target[def.key] = e.target.value), changed()) })
     );
   }
   const optionalOpen = new WeakMap(); // 항목 → 버튼을 눌러 연 칸 이름
