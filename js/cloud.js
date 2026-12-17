@@ -5,7 +5,7 @@
   'use strict';
   const LAST_KEY = 'portfolio-editor:last'; // 마지막으로 연 저장소 { id, login }. 탭마다 따로 기억하고, 새 탭은 마지막 것을 이어받습니다.
   const LOCK = 'portfolio-editor:repo:';
-  const TEMPLATES = { 소프트웨어: 'https://github.com/Pickle-Inc/project-portfolio-software-template/generate', 하드웨어: 'https://github.com/Pickle-Inc/project-portfolio-hardware-template/generate' };
+  const TEMPLATES = { 소프트웨어: 'https://github.com/jay-pickle/project-portfolio-software-template/generate', 하드웨어: 'https://github.com/jay-pickle/project-portfolio-hardware-template/generate' };
   const SCHEMA = window.PORTFOLIO_SCHEMA;
   const Auth = window.PortfolioAuth;
   const Sync = window.PortfolioSync;
