@@ -112,18 +112,27 @@ node tools/dev-server.js
 
 ## GitHub App 등록
 
-Pickle-Inc 조직의 Settings → Developer settings → GitHub Apps 에서 앱을 두 개 만듭니다(개발용, 운영용).
+앱은 두 개입니다. 만든 계정의 Settings → Developer settings → GitHub Apps 에서 관리합니다.
+
+| 앱 | 쓰는 곳 | 만든 계정 |
+|---|---|---|
+| Pickle Portfolio Editor (`pickle-portfolio-editor`) | 운영(`https://project-portfolio-editor.vercel.app/`) | jay-pickle |
+| Pickle Portfolio Editor Dev (`pickle-portfolio-editor-dev`) | 내 컴퓨터(`http://localhost:3000/`) | Pickle-Inc 조직 |
+
+새로 만들 때는 아래 값으로 설정합니다.
 
 | 항목 | 값 |
 |---|---|
-| Callback URL | 운영용은 배포 주소(예: `https://example.vercel.app/`), 개발용은 `http://localhost:3000/` |
+| Callback URL | 운영용은 배포 주소(`https://project-portfolio-editor.vercel.app/`), 개발용은 `http://localhost:3000/` |
 | Request user authorization (OAuth) during installation | 켬 |
 | Expire user authorization tokens | 켬 |
 | Webhook | 끔 |
 | Repository permissions | Contents: Read and write |
 | Where can this GitHub App be installed? | Any account |
 
-만든 뒤 Client ID, Client secret, 앱 주소의 이름(`github.com/apps/` 뒤의 글자)을 환경 변수로 넣습니다.
+만든 뒤 Credentials 메뉴에서 Client secret 을 만들고, Private key 도 하나 만들어 둡니다. Private key 가 없으면 앱을 설치할 수 없습니다. 에디터는 Private key 를 쓰지 않습니다.
+
+Client ID, Client secret, 앱 주소의 이름(`github.com/apps/` 뒤의 글자)을 환경 변수로 넣습니다.
 
 | 환경 변수 | 값 |
 |---|---|
