@@ -10,26 +10,30 @@
 <body>
   <header class="top">
     <div class="top-title">
-      <strong>프로젝트 포트폴리오 에디터</strong>
-      <span class="top-note">쓴 내용은 이 컴퓨터에 자동저장됩니다. 「GitHub 에 저장」을 눌러야 내 저장소에 올라갑니다.</span>
+      <strong data-en="Project Portfolio Editor">프로젝트 포트폴리오 에디터</strong>
+      <span class="top-note" data-en="What you write is saved on this computer automatically. Press &quot;Save to GitHub&quot; to put it in your repository.">쓴 내용은 이 컴퓨터에 자동저장됩니다. 「GitHub 에 저장」을 눌러야 내 저장소에 올라갑니다.</span>
     </div>
     <div class="top-actions">
-      <div class="seg" id="type-switch" role="group" aria-label="프로젝트 종류" hidden>
-        <button type="button" data-type="software">소프트웨어</button>
-        <button type="button" data-type="hardware">하드웨어</button>
+      <div class="seg" id="type-switch" role="group" aria-label="프로젝트 종류" data-en-label="Project type" hidden>
+        <button type="button" data-type="software" data-en="Software">소프트웨어</button>
+        <button type="button" data-type="hardware" data-en="Hardware">하드웨어</button>
       </div>
       <div class="cloud" id="cloud"></div>
+      <div class="seg lang" id="lang-switch" role="group" aria-label="화면 언어 · Language" title="화면 언어 · Language">
+        <button type="button" data-lang="ko" lang="ko">한국어</button>
+        <button type="button" data-lang="en" lang="en">English</button>
+      </div>
     </div>
   </header>
 
-  <main class="gate" id="gate"><p class="hint">여는 중…</p></main>
+  <main class="gate" id="gate"><p class="hint" data-en="Opening…">여는 중…</p></main>
 
   <div class="layout" id="editor" hidden>
-    <nav class="nav" id="nav" aria-label="작성 단계"></nav>
+    <nav class="nav" id="nav" aria-label="작성 단계" data-en-label="Sections"></nav>
     <main class="form" id="form"></main>
     <aside class="preview">
       <div class="preview-bar">
-        <div class="tabs" id="file-tabs" role="tablist" aria-label="미리보기 파일"></div>
+        <div class="tabs" id="file-tabs" role="tablist" aria-label="미리보기 파일" data-en-label="Preview files"></div>
         <button type="button" class="btn small" id="raw-btn" aria-pressed="false">원본 글자 보기</button>
       </div>
       <div class="preview-body markdown" id="preview" role="tabpanel"></div>
@@ -38,7 +42,9 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+  <script src="js/i18n.js"></script>
   <script src="js/schema.js"></script>
+  <script src="js/schema.en.js"></script>
   <script src="js/clean.js"></script>
   <script src="js/generate.js"></script>
   <script src="js/markdown.js"></script>

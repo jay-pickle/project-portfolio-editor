@@ -8,6 +8,8 @@
 })(typeof self !== 'undefined' ? self : this, function (Gen) {
   const enc = new TextEncoder();
   const dec = new TextDecoder();
+  // 사람에게 보일 글자를 고른 언어로 (js/i18n.js). 불러오지 않았으면(node 시험) 한국어.
+  const say = (ko, en) => (globalThis.PortfolioI18n ? globalThis.PortfolioI18n.T(ko, en) : ko);
 
   // 에디터가 다루는 영역. 이 밖의 파일(코드, 설정)은 읽지도 고치지도 않습니다.
   const AREA = /^(README\.md$|portfolio\.json$|cad\/README\.md$|docs\/|hardware\/)/;
@@ -47,7 +49,7 @@
 
   class ConflictError extends Error {
     constructor(paths) {
-      super('저장소가 그 사이에 바뀌었습니다.');
+      super(say('저장소가 그 사이에 바뀌었습니다.', 'The repository changed in the meantime.'));
       this.name = 'ConflictError';
       this.paths = paths || [];
     }
@@ -75,11 +77,11 @@
       else missing.push(im.path);
     }
     const odd = Object.keys(files).find((p) => !OURS(p));
-    if (odd) throw new Error('올릴 수 없는 파일 이름입니다: ' + odd);
+    if (odd) throw new Error(say('올릴 수 없는 파일 이름입니다: ', 'This file name cannot be uploaded: ') + odd);
     // managed: 에디터가 만든 파일 목록. 다음 저장 때, 여기 있었는데 더는 만들지 않는 파일만 지웁니다.
     const managed = [...Object.keys(files), 'portfolio.json'].sort();
     files['portfolio.json'] = enc.encode(JSON.stringify(Object.assign({}, state, { managed }), null, 2) + '\n');
-    if (files['portfolio.json'].length > MAX_PORTFOLIO) throw new Error('쓴 내용이 너무 깁니다. 긴 글이나 표를 줄여 주세요.');
+    if (files['portfolio.json'].length > MAX_PORTFOLIO) throw new Error(say('쓴 내용이 너무 깁니다. 긴 글이나 표를 줄여 주세요.', 'What you wrote is too long. Shorten long text or tables.'));
     const shas = {};
     for (const [path, bytes] of Object.entries(files)) shas[path] = await gitSha(bytes);
     return { files, shas, managed, missing };
@@ -120,7 +122,7 @@
     } catch (e) {
       /* 아래에서 함께 알립니다 */
     }
-    if (!data || typeof data !== 'object' || !['software', 'hardware'].includes(data.type)) throw new Error('저장소의 portfolio.json 을 읽을 수 없습니다. GitHub 에서 이 파일을 이전 커밋의 내용으로 되돌려 주세요.');
+    if (!data || typeof data !== 'object' || !['software', 'hardware'].includes(data.type)) throw new Error(say('저장소의 portfolio.json 을 읽을 수 없습니다. GitHub 에서 이 파일을 이전 커밋의 내용으로 되돌려 주세요.', 'Cannot read portfolio.json in the repository. On GitHub, restore this file from an earlier commit.'));
     const managed = Array.isArray(data.managed) ? data.managed.filter((p) => typeof p === 'string') : [];
     delete data.managed;
     return { state: data, managed };
@@ -138,9 +140,9 @@
     const result = { head: snap.head, known, state: null, images: [], lost: 0 };
     const sha = snap.tree['portfolio.json'];
     if (!sha) return result;
-    if (tooBig(snap, 'portfolio.json', MAX_PORTFOLIO)) throw new Error('저장소의 portfolio.json 이 너무 커서 열 수 없습니다.');
+    if (tooBig(snap, 'portfolio.json', MAX_PORTFOLIO)) throw new Error(say('저장소의 portfolio.json 이 너무 커서 열 수 없습니다.', 'portfolio.json in the repository is too large to open.'));
     const raw = await gh.blob(full, sha);
-    if (raw.length > MAX_PORTFOLIO) throw new Error('저장소의 portfolio.json 이 너무 커서 열 수 없습니다.');
+    if (raw.length > MAX_PORTFOLIO) throw new Error(say('저장소의 portfolio.json 이 너무 커서 열 수 없습니다.', 'portfolio.json in the repository is too large to open.'));
     let { state } = parsePortfolio(raw);
     if (check) state = check(state);
     result.state = state;
@@ -171,7 +173,7 @@
     const inRepo = {};
     if (snap.tree['portfolio.json']) {
       // 너무 크면 열 때처럼 멈춥니다. 무엇을 지울지 모르는 채로 저장하지 않습니다.
-      if (tooBig(snap, 'portfolio.json', MAX_PORTFOLIO)) throw new Error('저장소의 portfolio.json 이 너무 커서 열 수 없습니다.');
+      if (tooBig(snap, 'portfolio.json', MAX_PORTFOLIO)) throw new Error(say('저장소의 portfolio.json 이 너무 커서 열 수 없습니다.', 'portfolio.json in the repository is too large to open.'));
       try {
         const prev = parsePortfolio(await gh.blob(full, snap.tree['portfolio.json']));
         prevManaged = prev.managed;

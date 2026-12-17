@@ -6,6 +6,8 @@
   else root.GitHubApi = api;
 })(typeof self !== 'undefined' ? self : this, function () {
   const API = 'https://api.github.com';
+  // 사람에게 보일 글자를 고른 언어로 (js/i18n.js). 불러오지 않았으면(node 시험) 한국어.
+  const say = (ko, en) => (globalThis.PortfolioI18n ? globalThis.PortfolioI18n.T(ko, en) : ko);
 
   class GitHubError extends Error {
     constructor(status, message, data) {
@@ -58,7 +60,7 @@
           body: body ? JSON.stringify(body) : undefined,
         });
       } catch (e) {
-        throw new GitHubError(0, 'GitHub 에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.');
+        throw new GitHubError(0, say('GitHub 에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.', 'Could not reach GitHub. Check your internet connection.'));
       }
       if (!res.ok) {
         let data = null;
@@ -67,7 +69,7 @@
         } catch (e) {
           /* 본문이 없는 오류 */
         }
-        throw new GitHubError(res.status, (data && data.message) || 'GitHub 요청이 실패했습니다 (' + res.status + ')', data);
+        throw new GitHubError(res.status, (data && data.message) || say('GitHub 요청이 실패했습니다', 'The GitHub request failed') + ' (' + res.status + ')', data);
       }
       if (raw) return new Uint8Array(await res.arrayBuffer());
       return res.status === 204 ? null : res.json();
@@ -131,7 +133,7 @@
         }
         const data = await call('GET', '/repos/' + full + '/git/trees/' + commit.commit.tree.sha + '?recursive=1');
         // 일부만 온 목록으로 저장하면 있는 파일을 없는 것으로 보고 덮어씁니다.
-        if (data.truncated) throw new GitHubError(-1, '저장소에 파일이 너무 많아 열 수 없습니다. node_modules 같은 폴더가 올라가 있으면 지워 주세요.');
+        if (data.truncated) throw new GitHubError(-1, say('저장소에 파일이 너무 많아 열 수 없습니다. node_modules 같은 폴더가 올라가 있으면 지워 주세요.', 'The repository has too many files to open. If a folder such as node_modules was uploaded, delete it.'));
         const tree = {};
         const sizes = {}; // 경로: 바이트 수. 받기 전에 크기를 보고, 너무 큰 파일은 받지 않습니다.
         for (const t of data.tree) if (t.type === 'blob') (tree[t.path] = t.sha), (sizes[t.path] = typeof t.size === 'number' ? t.size : null);

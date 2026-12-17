@@ -6,6 +6,7 @@
   const AFTER_KEY = 'portfolio-editor:after'; // 로그인하고 돌아와서 저장 창을 열 저장소의 번호
   let config = null; // { clientId, appSlug } — 서버 함수가 있을 때만
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+  const say = window.PortfolioI18n.T;
 
   const b64url = (bytes) => btoa(String.fromCharCode.apply(null, bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const random = (n) => b64url(crypto.getRandomValues(new Uint8Array(n)));
@@ -64,24 +65,24 @@
     history.replaceState(null, '', location.pathname);
     const pending = read(PENDING_KEY);
     sessionStorage.removeItem(PENDING_KEY);
-    if (q.has('error')) return { error: q.get('error') === 'access_denied' ? '로그인을 취소했습니다.' : '로그인하지 못했습니다.' };
+    if (q.has('error')) return { error: q.get('error') === 'access_denied' ? say('로그인을 취소했습니다.', 'You cancelled the sign-in.') : say('로그인하지 못했습니다.', 'Could not sign in.') };
     const code = q.get('code');
     // 우리가 시작한 로그인의 응답일 때만 코드를 씁니다.
     if (code && pending && pending.state && pending.state === q.get('state')) {
       try {
         const res = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, codeVerifier: pending.verifier, redirectUri: redirectUri() }) });
         const data = await res.json();
-        if (!res.ok || !data.token) return { error: '로그인하지 못했습니다. 다시 시도해 주세요.' };
+        if (!res.ok || !data.token) return { error: say('로그인하지 못했습니다. 다시 시도해 주세요.', 'Could not sign in. Please try again.') };
         store(data.token, data.expiresIn);
         return { ok: true };
       } catch (e) {
-        return { error: '로그인하지 못했습니다. 인터넷 연결을 확인해 주세요.' };
+        return { error: say('로그인하지 못했습니다. 인터넷 연결을 확인해 주세요.', 'Could not sign in. Check your internet connection.') };
       }
     }
     // 앱 설치 화면에서 돌아온 경우: 이미 로그인되어 있으면 저장소 목록만 다시 읽으면 됩니다.
     // 조직 저장소는 관리자가 승인해야 설치됩니다(setup_action=request).
     if (q.has('setup_action') || q.has('installation_id')) return { installed: true, requested: q.get('setup_action') === 'request' };
-    return { error: '로그인을 마치지 못했습니다. 다시 로그인해 주세요.' };
+    return { error: say('로그인을 마치지 못했습니다. 다시 로그인해 주세요.', 'Sign-in did not finish. Please sign in again.') };
   }
 
   window.PortfolioAuth = {

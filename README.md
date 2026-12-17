@@ -1,10 +1,12 @@
 # 프로젝트 포트폴리오 에디터
 
-한국어 질문에 답하면 포트폴리오 파일을 만들어 내 GitHub 저장소에 올려 주는 웹 페이지입니다. 포트폴리오 템플릿 저장소 두 벌(`project-portfolio-software-template`, `project-portfolio-hardware-template`)과 같은 구성의 파일을 만듭니다.
+질문에 답하면 포트폴리오 파일을 만들어 내 GitHub 저장소에 올려 주는 웹 페이지입니다. 포트폴리오 템플릿 저장소 두 벌(`project-portfolio-software-template`, `project-portfolio-hardware-template`)과 같은 구성의 파일을 만듭니다.
 
 - GitHub 으로 로그인하고 내 저장소를 골라야 편집 화면이 열립니다.
 - 쓰는 동안에는 이 컴퓨터(브라우저)에 자동저장됩니다. 「GitHub 에 저장」을 누를 때마다 저장소에 커밋 하나가 올라갑니다.
 - 쓴 내용과 그림은 브라우저에서 GitHub 으로 바로 갑니다. 서버는 로그인할 때 토큰을 받아 오는 일만 합니다.
+- 화면은 한국어와 영어로 볼 수 있습니다. 오른쪽 위 「한국어 · English」로 바꾸고, 고른 언어는 그 브라우저에 기억합니다. 고른 적이 없으면 브라우저의 언어 목록에 한국어가 있을 때 한국어로 엽니다.
+- 저장소에 올라가는 파일(README, docs)은 화면 언어와 상관없이 영어 제목의 같은 파일입니다. 기본 커밋 메시지와 「AI 에게 영어 교정 부탁하는 글」만 화면 언어를 따릅니다.
 - 빌드 과정과 외부 라이브러리가 없습니다.
 
 ## 쓰는 흐름
@@ -60,7 +62,9 @@
 | 파일 | 맡은 일 |
 |---|---|
 | `index.html`, `css/style.css` | 화면 |
+| `js/i18n.js` | 화면 언어(한국어 · 영어). 다른 파일보다 먼저 읽힙니다. |
 | `js/schema.js` | 질문 목록. 질문을 고치거나 더할 때 이 파일을 고칩니다. |
+| `js/schema.en.js` | 질문 목록 글자의 영어. `schema.js` 의 글자를 고치면 여기도 고칩니다. |
 | `js/generate.js` | 쓴 내용 → 파일 글자. 브라우저와 node 에서 함께 씁니다. |
 | `js/markdown.js` | 미리보기에 쓰는 마크다운 → HTML |
 | `js/clean.js` | 저장소와 초안에서 읽은 내용과 그림 검사. 정해진 칸, 형식, 길이만 남깁니다. |
@@ -93,6 +97,7 @@ for t in generate markdown clean drafts sync; do node test/$t.test.js || break; 
 
 `generate` 와 `sync` 는 템플릿 저장소 두 벌이 이 폴더 옆에 내려받아져 있다고 보고 읽습니다. 다른 곳에 있으면 그 위치를 인자로 줍니다.
 
+- `js/schema.js` 의 질문 글자를 고치거나 더하면 `js/schema.en.js` 에 영어를 넣습니다. 빠뜨리면 `generate` 가 알려 줍니다. 화면 코드(`app.js`, `cloud.js`)의 글자는 `say(한국어, 영어)` 로 씁니다.
 - 템플릿 저장소의 README 제목을 바꾸면 `js/generate.js` 도 함께 고칩니다. `generate` 가 두 곳의 제목 순서를 비교합니다.
 - 템플릿 저장소의 README 나 자리 표시 파일(그림, docs 예시)을 바꾸면 `js/sync.js` 의 `TEMPLATE_FILES` 에 새 해시를 더합니다. 빠뜨리면 `sync` 가 알려 줍니다.
 

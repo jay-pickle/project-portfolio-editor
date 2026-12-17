@@ -70,6 +70,20 @@ class Tab {
 const A = new Tab('a');
 const B = new Tab('b');
 const idb = (fn) => new Promise((res, rej) => { const q = indexedDB.open('portfolio-editor-drafts', 1); q.onerror = () => rej(q.error); q.onupgradeneeded = () => (q.result.createObjectStore('drafts', { keyPath: 'id' }), q.result.createObjectStore('images')); q.onsuccess = () => { const t = q.result.transaction(['drafts', 'images'], 'readwrite'); let v; fn(t, (x) => (v = x)); t.oncomplete = () => (q.result.close(), res(v)); }; });
+// 화면에 한국어가 남은 곳: 글자와 aria-label · title · placeholder. 언어 버튼, 미리보기(학생이 쓴 글), 알림, 숨긴 곳은 뺍니다.
+const hangul = (d) => {
+  const skip = (n) => n.closest('#lang-switch, #preview, #toast, script, style, [hidden]');
+  const bad = [];
+  const walker = d.createTreeWalker(d.body, NodeFilter.SHOW_TEXT);
+  for (let n; (n = walker.nextNode()); ) if (n.parentElement && !skip(n.parentElement) && /[가-힣]/.test(n.textContent)) bad.push(n.textContent.trim());
+  for (const e of d.body.querySelectorAll('[aria-label], [title], [placeholder]')) {
+    if (skip(e)) continue;
+    for (const a of ['aria-label', 'title', 'placeholder']) if (/[가-힣]/.test(e.getAttribute(a) || '')) bad.push(a + '=' + e.getAttribute(a));
+  }
+  return bad;
+};
+const english = (d, where) => { const bad = hangul(d); ok(!bad.length, where + ' 에 한국어가 남음: ' + bad.slice(0, 5).join(' | ')); };
+const lang = (tab, code) => tab.d.querySelector(`#lang-switch [data-lang="${code}"]`).click();
 const drafts = () => idb((t, done) => (t.objectStore('drafts').getAll().onsuccess = (e) => done(e.target.result)));
 const imageKeys = () => idb((t, done) => (t.objectStore('images').getAllKeys().onsuccess = (e) => done(e.target.result)));
 
@@ -358,12 +372,71 @@ const CASES = {
     await A.open();
     await A.editor();
   },
+  async '영어로 바꾸면 쓴 내용과 보던 단계는 그대로이고, 올릴 것이 생기지 않는다'() {
+    await A.saved();
+    await A.click('작업 기록');
+    const before = JSON.stringify(A.w.PortfolioEditor.getState());
+    const hubClass = A.d.querySelector('#hub-status').className;
+    lang(A, 'en');
+    await A.until('영어 제목', (d) => d.querySelector('#form h1').textContent === 'Dev log');
+    eq([A.d.documentElement.lang, A.d.title], ['en', 'Project Portfolio Editor'], '문서 언어');
+    eq(A.d.querySelector('#nav [aria-current]').textContent, 'Dev log', '보던 단계가 바뀜');
+    eq(JSON.stringify(A.w.PortfolioEditor.getState()), before, '언어를 바꿨더니 쓴 내용이 바뀜');
+    await wait(400);
+    eq(A.d.querySelector('#hub-status').className, hubClass, '언어를 바꿨더니 GitHub 상태가 바뀜');
+    english(A.d, '작업 기록');
+    await A.click('Save to GitHub');
+    await A.until('올릴 것이 없음', (d) => d.querySelector('#toast').textContent.includes('Nothing to upload'));
+  },
+  async '영어 화면: 모든 단계와 목록 칸, 저장 창에 한국어가 없다'() {
+    for (const type of ['Hardware', 'Software']) {
+      await A.click(type);
+      const names = [...A.d.querySelectorAll('#nav button')].map((b) => b.textContent);
+      for (const name of names) {
+        await A.click(name);
+        await A.until('단계 ' + name, (d) => d.querySelector('#form h1').textContent === name);
+        // 목록마다 항목을 하나씩 더하고, 버튼을 눌러야 열리는 칸도 엽니다
+        A.d.querySelectorAll('#form .add-btn').forEach((b) => !b.disabled && b.click());
+        A.d.querySelectorAll('#form .optional-row button').forEach((b) => b.click());
+        english(A.d, type + ' · ' + name);
+        for (const o of A.d.querySelectorAll('#form option')) ok(!/[가-힣]/.test(o.textContent), '고르는 칸에 한국어: ' + o.textContent);
+      }
+    }
+    await A.click('Save to GitHub');
+    const dlg = await A.dialog('Adds one commit');
+    ok(!/[가-힣]/.test(dlg.innerText), '저장 창에 한국어: ' + dlg.innerText.slice(0, 200));
+    eq(A.d.getElementById('commit-msg').value, 'docs: update portfolio', '기본 커밋 메시지');
+    await A.click('Cancel');
+    await A.noDialog();
+  },
+  async '영어 화면: 로그인과 저장소 고르기, 언어를 바꾸면 그 화면을 다시 그린다'() {
+    await A.click('Sign out');
+    const dlg = await A.dialog('Your drafts stay on this computer');
+    ok(!/[가-힣]/.test(dlg.innerText), '로그아웃 창에 한국어: ' + dlg.innerText.slice(0, 200));
+    await A.click('Sign out');
+    await A.title('Sign in with GitHub to start');
+    english(A.d, '로그인 화면');
+    lang(A, 'ko');
+    await A.title('GitHub 으로 로그인해');
+    lang(A, 'en');
+    await A.title('Sign in with GitHub to start');
+    await A.click('Sign in with GitHub');
+    await A.editor();
+    await A.until('영어 상태', (d) => d.querySelector('#hub-status').textContent === 'Changes not yet on GitHub');
+    await A.click('alice/p9');
+    await A.title('Choose your portfolio repository');
+    english(A.d, '저장소 고르기');
+    lang(A, 'ko');
+    await A.title('포트폴리오 저장소를 고릅니다');
+    eq([A.d.documentElement.lang, localStorage.getItem('portfolio-editor:lang')], ['ko', 'ko'], '고른 언어를 기억하지 않음');
+  },
 };
 
 (async () => {
   const result = document.getElementById('result');
   sessionStorage.clear();
   localStorage.clear();
+  localStorage.setItem('portfolio-editor:lang', 'ko'); // 아래 장면은 한국어 화면을 봅니다. 영어 화면은 마지막 장면들에서 봅니다.
   await idb((t) => (t.objectStore('drafts').clear(), t.objectStore('images').clear()));
   await control({ reset: true });
   for (const [name, run] of Object.entries(CASES)) {

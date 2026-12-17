@@ -235,4 +235,62 @@ for (const id of ['constructor', 'toString', '__proto__']) {
   checks++;
 }
 
-console.log(`통과: 확인 ${checks}개`);
+// 9. 화면 언어(js/i18n.js): 영어 화면의 글자가 빠짐없이 있고, 언어를 바꿔도 저장소에 올라가는 파일은 같다
+{
+  const I18n = require('../js/i18n.js');
+  const EN = require('../js/schema.en.js');
+  const hangul = /[가-힣]/;
+  ok(I18n.lang === 'ko', 'node 에서는 한국어로 시작해야 함');
+  // 질문 목록에서 화면에 보이는 글자를 모두 모읍니다. hint 함수는 영어 사전에 넣은 앞부분을 씁니다.
+  const shown = new Set();
+  const add = (v) => {
+    if (typeof v === 'string') return hangul.test(v) && shown.add(v);
+    if (v && typeof v === 'object' && !Array.isArray(v)) Object.values(v).forEach(add);
+  };
+  const walk = (d) => {
+    for (const k of ['title', 'intro', 'label', 'hint', 'itemName', 'optional', 'otherHint', 'to']) add(d[k]);
+    (d.options || []).forEach((o) => add(typeof o === 'object' ? o.label : o));
+    (d.fields || []).forEach(walk);
+    (d.cols || []).forEach(walk);
+  };
+  window.PORTFOLIO_SCHEMA.forEach(walk);
+  for (const text of shown) ok(Object.prototype.hasOwnProperty.call(EN, text), '영어가 없는 질문 글자: ' + text);
+  const source = fs.readFileSync(path.join(__dirname, '../js/schema.js'), 'utf8');
+  for (const [ko, en] of Object.entries(EN)) {
+    for (const v of typeof en === 'string' ? [en] : [en.text, en.item]) ok(typeof v === 'string' && v && !hangul.test(v), '영어 글자가 비었거나 한글이 섞임: ' + ko);
+    ok(shown.has(ko) || source.includes("schemaSay('" + ko + "')"), '질문 목록에 없는 글자가 영어 사전에 남음: ' + ko);
+  }
+  // hint 함수도 영어로 나온다. 같은 한국어라도 목록 항목 이름이면 따로 바꾼다
+  I18n.set('en');
+  assert.deepStrictEqual([I18n.tr('기능'), I18n.tr('기능', true), I18n.tr('부품', true)], ['Features', 'Feature', 'Part']);
+  checks++;
+  const parts = window.PORTFOLIO_SCHEMA.find((x) => x.id === 'how').fields.find((f) => f.key === 'parts');
+  for (const c of parts.cols.filter((c) => typeof c.hint === 'function')) ok(!hangul.test(c.hint({ part: 'AI' })), '영어 화면에서 hint 함수가 한국어: ' + c.key);
+  // 저장소에 올라가는 파일과 portfolio.json 은 언어와 상관없이 같다
+  const Sync = require('../js/sync.js');
+  const getImage = async (id) => new TextEncoder().encode('image:' + id);
+  (async () => {
+    const en = {};
+    for (const type of ['software', 'hardware']) en[type] = await Sync.buildFiles(fixtures[type], getImage);
+    I18n.set('ko');
+    for (const type of ['software', 'hardware']) {
+      const ko = await Sync.buildFiles(fixtures[type], getImage);
+      assert.deepStrictEqual(Object.keys(en[type].files).sort(), Object.keys(ko.files).sort());
+      for (const p of Object.keys(ko.files)) assert.deepStrictEqual(Buffer.from(en[type].files[p]), Buffer.from(ko.files[p]), type + ' ' + p + ' 이(가) 언어에 따라 달라짐');
+      checks += 1 + Object.keys(ko.files).length;
+    }
+    // 오류 안내도 고른 언어로 나온다 (브라우저에서는 window 가 globalThis 입니다)
+    globalThis.PortfolioI18n = I18n;
+    I18n.set('en');
+    await assert.rejects(Sync.buildFiles({ type: 'software', images: {}, learned: 'a'.repeat(3e6) }, getImage), /too long/);
+    I18n.set('ko');
+    await assert.rejects(Sync.buildFiles({ type: 'software', images: {}, learned: 'a'.repeat(3e6) }, getImage), /너무 깁니다/);
+    delete globalThis.PortfolioI18n;
+    checks += 2;
+    console.log(`통과: 확인 ${checks}개`);
+  })().catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
+}
+

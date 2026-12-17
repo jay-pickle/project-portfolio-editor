@@ -15,6 +15,8 @@ const SOFTWARE_PARTS = [
   { value: 'External API', label: 'External API · 지도, 날씨처럼 밖에서 가져다 쓰는 서비스', used: 'Kakao Maps API', does: 'Shows nearby libraries on a map.' },
   { value: 'Hosting', label: 'Hosting · 인터넷에 올려 둔 곳', used: 'Vercel', does: 'Serves the site at a public address.' },
 ];
+// 그때그때 만드는 글자(hint 함수)를 고른 언어로 바꿉니다. 나머지 글자는 화면에서 바꿉니다. 영어는 js/schema.en.js 에 있습니다.
+const schemaSay = (text) => (window.PortfolioI18n ? window.PortfolioI18n.tr(text) : text);
 const partOf = (item) => SOFTWARE_PARTS.find((p) => p.value === (item && item.part));
 
 window.PORTFOLIO_SCHEMA = [
@@ -76,8 +78,8 @@ window.PORTFOLIO_SCHEMA = [
         to: 'README · How It Works',
         cols: [
           { key: 'part', kind: 'choice', label: '구성 요소', hint: '내 프로젝트에 있는 것만 고릅니다.', options: SOFTWARE_PARTS, otherHint: '예: Payment, Notification' },
-          { key: 'used', kind: 'text', label: '사용한 기술', hint: (item) => '이 부분을 만드는 데 쓴 언어나 서비스 이름. 예: ' + (partOf(item) || SOFTWARE_PARTS[0]).used },
-          { key: 'role', kind: 'text', label: '하는 일', hint: (item) => '이 부분이 내 프로젝트에서 맡은 일을 한 문장으로 씁니다. 예: ' + (partOf(item) || SOFTWARE_PARTS[0]).does },
+          { key: 'used', kind: 'text', label: '사용한 기술', hint: (item) => schemaSay('이 부분을 만드는 데 쓴 언어나 서비스 이름. 예: ') + (partOf(item) || SOFTWARE_PARTS[0]).used },
+          { key: 'role', kind: 'text', label: '하는 일', hint: (item) => schemaSay('이 부분이 내 프로젝트에서 맡은 일을 한 문장으로 씁니다. 예: ') + (partOf(item) || SOFTWARE_PARTS[0]).does },
         ],
       },
       {

@@ -9,6 +9,8 @@
   else root.PortfolioDrafts = api;
 })(typeof self !== 'undefined' ? self : this, function (Sync, Gen, Clean) {
   const MIME = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif' };
+  // 사람에게 보일 글자를 고른 언어로 (js/i18n.js). 불러오지 않았으면(node 시험) 한국어.
+  const say = (ko, en) => (globalThis.PortfolioI18n ? globalThis.PortfolioI18n.T(ko, en) : ko);
 
   // ---------- 보관함 (IndexedDB) ----------
   // 글과 그림을 한 번에(트랜잭션 하나로) 씁니다. 한쪽만 저장되는 일이 없습니다.
@@ -37,7 +39,7 @@
         const tx = d.transaction(stores, mode);
         let result;
         tx.oncomplete = () => resolve(result);
-        tx.onerror = tx.onabort = () => reject(tx.error || new Error('이 컴퓨터에 저장하지 못했습니다.'));
+        tx.onerror = tx.onabort = () => reject(tx.error || new Error(say('이 컴퓨터에 저장하지 못했습니다.', 'Could not save on this computer.')));
         fn(tx, (v) => (result = v));
       });
     };
