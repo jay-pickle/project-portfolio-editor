@@ -50,7 +50,7 @@ for (const type of ['software', 'hardware']) {
   for (const [file, text] of Object.entries(out.files)) ok(!/\[(e\.g\.|Project Name|Feature \d|Short title)/.test(text), `${type}: ${file} 에 자리 표시가 남음`);
 
   // 5. 코드와 설정 파일은 만들지 않는다
-  for (const p of paths) ok(!/^(src|include|lib)\/|^platformio\.ini$|^\.gitignore$|^TEMPLATE_GUIDE\.md$/.test(p), `${type}: 만들면 안 되는 파일 ${p}`);
+  for (const p of paths) ok(!/^(src|include|lib)\/|^platformio\.ini$|^\.gitignore$|^TEMPLATE_GUIDE(_KO|_EN)?\.md$/.test(p), `${type}: 만들면 안 되는 파일 ${p}`);
 
   // 6. 그림 경로가 서로 겹치지 않는다
   ok(new Set(out.images.map((i) => i.path)).size === out.images.length, type + ': 그림 경로가 겹침');

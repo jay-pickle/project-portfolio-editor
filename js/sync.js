@@ -28,7 +28,7 @@
   // 템플릿 저장소에 들어 있는 자리 표시 파일의 blob 해시(템플릿의 모든 커밋에서 모음).
   // 저장소의 파일이 이 해시와 같으면 학생이 손대지 않은 것이므로 지워도 됩니다.
   const TEMPLATE_FILES = {
-    'README.md': ['0200c10596e2dabb346210921f716b136e030542', '2173e13f19c79b2279bd2c9be6cd2be1a205f35a', '4ea8a074ef7e3758b2153bc257f4ec70aea77488', 'a68f8102f91fd7bdc05e245ce80775fafb4ea235', 'bd40a8dcabde3137bea1afa3b886da695652d545', 'ffc10642a808f0d702ae86c41a5f3b7c5bc00d4e'],
+    'README.md': ['0200c10596e2dabb346210921f716b136e030542', '2173e13f19c79b2279bd2c9be6cd2be1a205f35a', '4ea8a074ef7e3758b2153bc257f4ec70aea77488', '870b300dfd57f26d79bc7a30d0e90f9349ec0dbc', 'a68f8102f91fd7bdc05e245ce80775fafb4ea235', 'bd40a8dcabde3137bea1afa3b886da695652d545', 'eb3448d90f4730a093bdac901d7f9ebf12ea1664', 'ffc10642a808f0d702ae86c41a5f3b7c5bc00d4e'],
     'cad/README.md': ['32a34868ce183e361d3ebbd745194a3e96c00c76'],
     'docs/devlog.md': ['6957d47b7a2680f1c973fb6cd28a2450c3e09f21', '89471d203e8a4d53d38ec2599f7fb6074711c48f'],
     'docs/images/README.md': ['403b692abd65f3747b0ffb03ecd8887af29ae9b0', '926c6c88d9915c1f804e17987ea56c3b63573100', 'd86c57bee20c910b039b00729e725fa8fad3ae0a'],
